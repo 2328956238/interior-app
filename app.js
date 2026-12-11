@@ -837,6 +837,7 @@
         <div class="section-head"><h2>App</h2></div>
         <div class="card pad" style="padding:6px 16px">
           <button class="rowline" data-act="install" style="background:none"><span class="l">${I.install}<span>安装到手机桌面</span></span><span class="r">PWA ›</span></button>
+          ${window.__STATIC_API__ ? `<a class="rowline" href="./interior-design-v0.1.apk" download><span class="l">${I.install}<span>下载安卓 APK</span></span><span class="r">v0.1 · 42 KB</span></a>` : ''}
           <button class="rowline" data-act="compose-invite"><span class="l">${I.wa}<span>邀请客户接收通知</span></span><span class="r">WhatsApp ›</span></button>
           <div class="rowline"><span class="l">${I.doc}<span>版本</span></span><span class="r">v0.1 · 示范数据</span></div>
         </div>
@@ -1043,7 +1044,7 @@
           S.installPrompt = null;
         } else {
           openSheet(`<h3>安装到手机</h3><p class="sheet-sub">安卓 Chrome 菜单 →「添加到主屏幕」即可像 App 一样打开；iPhone 用 Safari 分享 →「添加到主屏幕」。</p>
-            <div class="note-box">正式 APK 安装包（Android）在下一步用 Capacitor 打包，界面与数据完全一致。</div>
+            <div class="note-box">已经提供 APK：在「我的 → 下载安卓 APK」下载 <b>interior-design-v0.1.apk</b>，手机允许「安装未知应用」后安装即可。APK 只是一个 42 KB 的 WebView 壳，页面仍从 GitHub 加载，更新不用重装。</div>
             <button class="btn" style="width:100%;margin-top:12px" data-act="close-sheet">知道了</button>`);
         }
         return;
