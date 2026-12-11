@@ -1,4 +1,4 @@
-/*
+﻿/*
  * 静态版 API：在 GitHub Pages 这类纯静态环境里，用与 Node 服务端相同的 REST 路径模拟后端。
  * 目的：前端代码与接口完全不用改，WhatsApp 仍然是队列 + 模拟发送，随时可以换回真服务。
  *
@@ -107,6 +107,17 @@
     return base;
   }
 
+  function publicLog(log, admin) {
+    if (admin) return log;
+    return log.filter((l) => {
+      if (l.type === 'edit') return false;
+      const t = String(l.text || '');
+      if (/报价|報價|价格|價格|金额|金額|HK\$/i.test(t)) return false;
+      if (/单据|單據/.test(t)) return false;
+      return true;
+    });
+  }
+
   function cardDTO(c, user) {
     const admin = user.role === 'admin';
     const base = {
@@ -114,7 +125,7 @@
       trade: c.trade, stage: c.stage, title: c.title, note: c.note, acceptance: c.acceptance,
       workerId: c.workerId, workerName: c.workerName, workerPhone: c.workerPhone,
       startDate: c.startDate, dueDate: c.dueDate, actualStart: c.actualStart, actualEnd: c.actualEnd,
-      status: c.status, tasks: c.tasks, photos: c.photos, log: c.log, docCount: c.docs.length,
+      status: c.status, tasks: c.tasks, photos: c.photos, log: publicLog(c.log, admin), docCount: c.docs.length,
       progress: taskProgress(c.tasks), canSeePrice: admin,
     };
     base.docs = admin

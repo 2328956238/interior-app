@@ -743,7 +743,7 @@
               <span class="b"><span class="n">${esc(d.name)}</span><span class="m">${esc(d.kind)} · ${esc(d.size)} · ${esc(d.by)} ${esc(d.at)}</span></span>
               <span class="go">›</span>
             </button>`).join('') : `<div class="empty" style="padding:20px">${I.doc}<div>暫無圖紙或單據</div></div>`}
-          ${!admin && c.docCount > c.docs.length ? `<div class="tiny muted" style="padding:0 0 12px">另有 ${c.docCount - c.docs.length} 份含價格的單據，僅管理員可見。</div>` : ''}
+          ${!admin && c.docCount > c.docs.length ? `<div class="tiny muted" style="padding:0 0 12px">另有含價格的單據，僅管理員可見。</div>` : ''}
           ${canAct ? `<div class="row" style="gap:8px;padding:10px 0 14px;border-top:1px solid var(--line-2)">
             <button class="btn small" data-act="upload-doc" data-id="${c.id}" data-kind="圖紙">${I.doc} 上傳圖紙</button>
             ${admin ? `<button class="btn small" data-act="upload-doc" data-id="${c.id}" data-kind="單據">${I.doc} 上傳單據</button>` : ''}
