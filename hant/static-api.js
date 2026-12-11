@@ -43,6 +43,37 @@
     try { localStorage.setItem(SESSION_KEY, JSON.stringify(sessions)); } catch (e) { /* ignore */ }
   }
 
+  // 文件（單據 / 圖紙）放 IndexedDB，避免 localStorage 5MB 限制
+  let fileDbPromise = null;
+  function fileDb() {
+    if (!fileDbPromise) {
+      fileDbPromise = new Promise((resolve, reject) => {
+        const req = indexedDB.open('idapp_files', 1);
+        req.onupgradeneeded = () => { req.result.createObjectStore('files'); };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+    return fileDbPromise;
+  }
+  function putFile(key, blob) {
+    return fileDb().then((database) => new Promise((resolve, reject) => {
+      const tx = database.transaction('files', 'readwrite');
+      tx.objectStore('files').put(blob, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    }));
+  }
+  function getFile(key) {
+    return fileDb().then((database) => new Promise((resolve, reject) => {
+      const tx = database.transaction('files', 'readonly');
+      const req = tx.objectStore('files').get(key);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    }));
+  }
+  window.IDAPP_FILES = { get: getFile };
+
   const json = (status, body) => new Response(JSON.stringify(body), {
     status,
     headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
@@ -291,6 +322,48 @@
         return fail(507, '這臺設備的存儲空間已滿，請先重置演示數據，或刪掉舊照片');
       }
       return ok({ card: cardDTO(card, user), photo });
+    }
+
+    m = p.match(/^\/api\/cards\/([^/]+)\/docs$/);
+    if (m && method === 'POST') {
+      const card = db.cards.find((c) => c.id === decodeURIComponent(m[1]));
+      if (!card) return fail(404, '工作卡不存在');
+      if (user.role === 'worker' && card.workerId !== user.workerId && !user.isManager) return fail(403, '這張卡不是你的工作卡');
+      const kind = body.kind === '單據' ? '單據' : '圖紙';
+      if (kind === '單據' && user.role !== 'admin') return fail(403, '只有管理員可以上傳含價格的單據');
+      const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl : '';
+      if (dataUrl.indexOf('data:') !== 0) return fail(400, '文件為空');
+      if (Math.round(dataUrl.length * 0.75) > 4 * 1024 * 1024) return fail(413, '文件太大，上限 4MB');
+      let blob;
+      try {
+        blob = await (await fetch(dataUrl)).blob();
+      } catch (e) {
+        return fail(400, '文件讀取失敗');
+      }
+      const fileId = 'F-' + uid();
+      try {
+        await putFile(fileId, blob);
+      } catch (e) {
+        return fail(507, '本機文件存儲不可用（瀏覽器隱私模式？）');
+      }
+      const doc = {
+        id: 'D-' + uid(),
+        name: trim(body.name) || (kind === '圖紙' ? '施工圖' : '單據'),
+        kind,
+        url: '',
+        fileId,
+        size: Math.max(1, Math.round(blob.size / 1024)) + ' KB',
+        by: user.name,
+        at: today(),
+      };
+      card.docs.push(doc);
+      card.log.unshift({ at: new Date().toISOString(), type: 'doc', text: `上傳${kind}：${doc.name}`, by: user.name });
+      if (!saveDb()) {
+        card.docs.pop();
+        card.log.shift();
+        return fail(507, '存儲空間不足，請先重置演示數據');
+      }
+      return ok({ card: cardDTO(card, user) });
     }
 
     m = p.match(/^\/api\/cards\/([^/]+)$/);

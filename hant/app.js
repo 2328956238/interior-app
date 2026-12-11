@@ -22,6 +22,7 @@
     q: '',
     msgTab: 'pending',
     msgAudience: 'all',
+    scheduleView: 'gantt',
     loginRole: 'admin',
     loginWorker: 'W-01',
     pin: '',
@@ -429,6 +430,64 @@
     });
     input.click();
   }
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error('文件讀取失敗'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function pickDoc(cardId, kind) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'application/pdf,image/*';
+    input.style.position = 'fixed';
+    input.style.left = '-9999px';
+    document.body.appendChild(input);
+    input.addEventListener('change', async () => {
+      const file = input.files && input.files[0];
+      input.remove();
+      if (!file) return;
+      if (file.size > 4 * 1024 * 1024) { toast('文件太大，上限 4MB'); return; }
+      try {
+        toast('正在保存文件…');
+        const dataUrl = await readFileAsDataUrl(file);
+        const data = await call('/cards/' + cardId + '/docs', { method: 'POST', body: { name: file.name, kind, dataUrl } });
+        replaceCard(data.card);
+        render();
+        toast(kind + '已保存到本機');
+      } catch (err) {
+        console.error(err);
+        toast(err.message || '上傳失敗');
+      }
+    });
+    input.click();
+  }
+
+  async function openDoc(fileId, url, name) {
+    try {
+      if (fileId && window.IDAPP_FILES) {
+        const blob = await window.IDAPP_FILES.get(fileId);
+        if (!blob) { toast('文件不存在或已被清理'); return; }
+        const objectUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = objectUrl;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        a.download = name || '';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+        return;
+      }
+      if (url) window.open(url, '_blank', 'noopener');
+    } catch (e) {
+      toast(e.message || '打不開文件');
+    }
+  }
   function greeting() {
     const h = new Date().getHours();
     if (h < 6) return '夜深了';
@@ -633,12 +692,16 @@
         </div>
         <div class="card pad" style="padding:2px 16px">
           ${c.docs.length ? c.docs.map((d) => `
-            <button class="doc" data-act="doc" data-url="${esc(d.url)}" data-name="${esc(d.name)}">
-              <span class="ic ${d.url.endsWith('.pdf') ? 'pdf' : 'img'}">${I.doc}</span>
+            <button class="doc" data-act="doc" data-url="${esc(d.url || '')}" data-file="${esc(d.fileId || '')}" data-name="${esc(d.name)}">
+              <span class="ic ${(d.url || '').endsWith('.pdf') ? 'pdf' : 'img'}">${I.doc}</span>
               <span class="b"><span class="n">${esc(d.name)}</span><span class="m">${esc(d.kind)} · ${esc(d.size)} · ${esc(d.by)} ${esc(d.at)}</span></span>
               <span class="go">›</span>
             </button>`).join('') : `<div class="empty" style="padding:20px">${I.doc}<div>暫無圖紙或單據</div></div>`}
           ${!admin && c.docCount > c.docs.length ? `<div class="tiny muted" style="padding:0 0 12px">另有 ${c.docCount - c.docs.length} 份含價格的單據，僅管理員可見。</div>` : ''}
+          ${canAct ? `<div class="row" style="gap:8px;padding:10px 0 14px;border-top:1px solid var(--line-2)">
+            <button class="btn small" data-act="upload-doc" data-id="${c.id}" data-kind="圖紙">${I.doc} 上傳圖紙</button>
+            ${admin ? `<button class="btn small" data-act="upload-doc" data-id="${c.id}" data-kind="單據">${I.doc} 上傳單據</button>` : ''}
+          </div>` : ''}
         </div>
       </section>
 
@@ -700,7 +763,15 @@
   }
 
   /* ---------------------------------------------------------------- schedule */
+  function renderScheduleChips(view) {
+    return `<div class="chips" style="margin-left:-16px;margin-right:-16px;padding-left:16px;padding-right:16px">
+      <button class="chip ${view === 'gantt' ? 'on' : ''}" data-act="schedule-view" data-view="gantt">甘特圖</button>
+      <button class="chip ${view === 'table' ? 'on' : ''}" data-act="schedule-view" data-view="table">表格</button>
+    </div>`;
+  }
+
   function renderSchedule() {
+    if (S.scheduleView === 'table') return renderScheduleTable();
     const p = S.data.project;
     const start = Date.parse(p.startDate);
     const end = Date.parse(p.targetDate);
@@ -743,6 +814,7 @@
     }
 
     const content = `
+      ${renderScheduleChips('gantt')}
       <div class="notice" style="margin-bottom:12px">
         ${I.cal}
         <span><b>${fullDate(p.startDate)} — ${fullDate(p.targetDate)}</b><br/>按工作卡計劃排程；紅條為進行中，綠條為已完成。</span>
@@ -778,6 +850,47 @@
       <div style="height:14px"></div>
     `;
     shell(content, { title: '時間表', sub: `${weeks} 周 · ${S.data.cards.length} 張工作卡` });
+  }
+
+  function renderScheduleTable() {
+    const cards = S.data.cards.slice().sort((a, b) => a.seq - b.seq);
+    const groups = {};
+    for (const c of cards) (groups[c.stage] = groups[c.stage] || []).push(c);
+    const stages = Object.keys(groups).sort((a, b) => a - b);
+    const days = (c) => Math.max(1, Math.round((Date.parse(c.dueDate) - Date.parse(c.startDate)) / 86400000) + 1);
+    const missing = cards.filter((c) => !c.docs.length).length;
+    const content = `
+      ${renderScheduleChips('table')}
+      <div class="stat-grid" style="grid-template-columns:repeat(4,1fr);margin-top:4px">
+        <div class="stat"><b>${cards.length}</b><span>工作卡</span></div>
+        <div class="stat"><b>${S.data.stats.done}</b><span>已完成</span></div>
+        <div class="stat ${S.data.stats.overdue ? 'warn' : ''}"><b>${S.data.stats.overdue}</b><span>逾期</span></div>
+        <div class="stat ${missing ? 'warn' : ''}"><b>${missing}</b><span>缺單據</span></div>
+      </div>
+      ${stages.map((st) => `
+        <div class="group-head">
+          <span class="idx">${String(st).padStart(2, '0')}</span>
+          <h3>${STAGE[st]}</h3>
+          <span class="count">${groups[st].length} 張</span>
+        </div>
+        <div class="card sched">
+          <div class="sched-row sched-head">
+            <span>工作卡</span><span>計劃工期</span><span>天數</span><span>狀態</span><span>單據</span>
+          </div>
+          ${groups[st].map((c) => `
+            <button class="sched-row" data-act="card" data-id="${c.id}">
+              <span class="c1"><b>${esc(c.code)} · ${esc(c.category)}</b><i>${esc(c.workerName)}</i></span>
+              <span class="c2 mono">${d2(c.startDate)}–${d2(c.dueDate)}</span>
+              <span class="c3">${days(c)} 天</span>
+              <span class="c4"><span class="pill ${STATUS_CLASS[c.status] || ''}" style="height:20px;font-size:9.5px">${c.status}</span></span>
+              <span class="c5">${c.docs.length ? c.docs.length + ' 份' : '<em>缺</em>'}</span>
+            </button>`).join('')}
+        </div>
+      `).join('')}
+      <p class="tiny muted" style="margin:10px 2px 0">按計劃書「工種 × 起止 × 工期」輸出；點一行進工作卡上傳圖紙或單據。<br/>「缺單據」= 還沒有上傳圖紙/單據的卡；演示數據只帶了 3 張，可逐張補齊。</p>
+      <div style="height:14px"></div>
+    `;
+    shell(content, { title: '時間表', sub: `${cards.length} 張 · 表格` });
   }
 
   /* ---------------------------------------------------------------- messages */
@@ -1046,6 +1159,10 @@
         S.filter = el.dataset.key;
         return renderCards();
       }
+      if (act === 'schedule-view') {
+        S.scheduleView = el.dataset.view;
+        return renderSchedule();
+      }
       if (act === 'task') {
         const data = await call(`/cards/${el.dataset.id}/tasks/${el.dataset.task}`, { method: 'POST' });
         replaceCard(data.card);
@@ -1120,7 +1237,11 @@
         return;
       }
       if (act === 'doc') {
-        window.open(el.dataset.url, '_blank', 'noopener');
+        openDoc(el.dataset.file, el.dataset.url, el.dataset.name);
+        return;
+      }
+      if (act === 'upload-doc') {
+        pickDoc(el.dataset.id, el.dataset.kind);
         return;
       }
       if (act === 'install') {
