@@ -1,4 +1,4 @@
-﻿/* 室內設計 App · 前端 */
+/* 室內設計 App · 前端 */
 (() => {
   'use strict';
 
@@ -78,6 +78,45 @@
     if (diff < 60 * 24 * 7) return Math.floor(diff / 1440) + ' 天前';
     return fullDate(iso.slice(0, 10));
   };
+  const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
+  function nowText(d) {
+    d = d || new Date();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mi = String(d.getMinutes()).padStart(2, '0');
+    return mm + '.' + dd + ' 周' + WEEK[d.getDay()] + ' ' + hh + ':' + mi;
+  }
+  function timeLeft(dueDate) {
+    const end = new Date(dueDate + 'T23:59:59');
+    const diff = end.getTime() - Date.now();
+    if (diff <= 0) {
+      const d = Math.max(1, Math.ceil(-diff / 86400000));
+      return { text: '已逾期 ' + d + ' 天', cls: 'late' };
+    }
+    if (diff < 86400000) {
+      const h = Math.max(1, Math.ceil(diff / 3600000));
+      return { text: '還有 ' + h + ' 小時', cls: 'soon' };
+    }
+    const d = Math.ceil(diff / 86400000);
+    return { text: '還有 ' + d + ' 天', cls: d <= 3 ? 'soon' : 'ok' };
+  }
+  function elapsedText(start) {
+    if (!start) return '未開工';
+    const d = Math.max(0, Math.ceil((Date.now() - new Date(start + 'T00:00:00').getTime()) / 86400000));
+    return '已 ' + d + ' 天';
+  }
+  function tickClock() {
+    $$('[data-clock="today"]').forEach((el) => { el.textContent = nowText(); });
+    $$('[data-due]').forEach((el) => {
+      const t = timeLeft(el.dataset.due);
+      el.textContent = t.text;
+      el.classList.remove('late', 'soon', 'ok');
+      el.classList.add(t.cls);
+    });
+  }
+  setInterval(tickClock, 30000);
+
   const daysLeft = (s) => Math.ceil((Date.parse(s) - Date.parse(today())) / 86400000);
 
   const isHant = () => location.pathname.indexOf('/hant/') !== -1;
@@ -293,6 +332,7 @@
         </div>
         <h2>${esc(p.shortName)}</h2>
         <p class="addr">${esc(p.address)}</p>
+        <p class="hero-now">現在 <b data-clock="today">${nowText()}</b></p>
         <div class="bottom">
           <div class="ring">
             <svg width="78" height="78" viewBox="0 0 78 78">
@@ -640,6 +680,12 @@
         <div class="cell"><span>計劃工期</span><b class="mono">${d2(c.startDate)} — ${d2(c.dueDate)}</b></div>
         <div class="cell"><span>實際開工</span><b class="mono">${c.actualStart ? fullDate(c.actualStart) : '未開工'}</b></div>
         <div class="cell"><span>驗收日期</span><b class="mono">${c.actualEnd ? fullDate(c.actualEnd) : d2(c.dueDate)}</b></div>
+      </div>
+
+      <div class="time-strip">
+        <div><span>現在</span><b data-clock="today">${nowText()}</b></div>
+        <div><span>距結束</span><b class="${timeLeft(c.dueDate).cls}" data-due="${c.dueDate}">${timeLeft(c.dueDate).text}</b></div>
+        <div><span>已施工</span><b>${elapsedText(c.actualStart)}</b></div>
       </div>
 
       ${canAct ? `
