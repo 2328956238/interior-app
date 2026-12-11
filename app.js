@@ -1,4 +1,4 @@
-/* 室内设计 App · 前端 */
+﻿/* 室内设计 App · 前端 */
 (() => {
   'use strict';
 
@@ -845,7 +845,7 @@
 
       <section class="section">
         <div class="note-box">
-          这一版是功能样机：26 张工作卡、7 个阶段、报价与权限、WhatsApp 队列都已跑通；图片与发送为示范，接入真实 WhatsApp Gateway 与安卓安装包在下一步。
+          这一版是功能样机：26 张工作卡、7 个阶段、报价与权限、WhatsApp 队列都已跑通；图片与发送为示范；安卓 APK 已提供，接入真实 WhatsApp Gateway 在下一步。
           ${window.__STATIC_API__ ? '<br/><br/><b>GitHub Pages 静态演示版：</b>数据存在这台设备的浏览器里，价格由前端接口层按角色过滤，仅用于演示；正式版由 Node 服务端脱敏。' : ''}
         </div>
       </section>
