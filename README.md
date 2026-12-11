@@ -1,4 +1,4 @@
-# 室内设计 App · GitHub Pages 静态版
+﻿# 室内设计 App · GitHub Pages 静态版
 
 在线使用：<https://2328956238.github.io/interior-app/>
 
@@ -27,6 +27,6 @@
 ```powershell
 cd interior-app
 node scripts/build-static.mjs
-$env:GITHUB_TOKEN = "ghp_xxx"
+$env:GITHUB_TOKEN = "<your-token>"
 node scripts/deploy-github.mjs --owner 2328956238 --repo interior-app
 ```
