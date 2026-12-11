@@ -637,4 +637,4 @@ img { display: block; max-width: 100%; }
 }
 
 .lang-link { position: absolute; top: calc(var(--safe-t) + 14px); right: 20px; z-index: 3; font-size: 12px; font-weight: 600; color: var(--accent); background: rgba(255, 253, 248, .78); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; }
-#fatal { position: fixed; left: 0; right: 0; top: 0; z-index: 999; background: #a1392d; color: #fff; font-size: 12px; line-height: 1.45; padding: 8px 12px; }
+#fatal, #boot-error { position: fixed; left: 0; right: 0; top: 0; z-index: 999; background: #a1392d; color: #fff; font-size: 12px; line-height: 1.45; padding: 8px 12px; }

@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
@@ -16,11 +16,21 @@
   <meta name="app-mode" content="static" />
 </head>
 <body>
+  <noscript><div id="boot-error">需要啟用 JavaScript 才能使用這個 App。請用 Chrome / Edge 打開，或在瀏覽器設置裡允許 JavaScript。</div></noscript>
   <div id="app"></div>
   <div id="sheet-root"></div>
   <div id="toast" role="status" aria-live="polite"></div>
   <script src="./data.js"></script>
   <script src="./static-api.js"></script>
   <script src="./app.js"></script>
+  <script>
+    setTimeout(function () {
+      if (window.__APP_BOOTED__) return;
+      var d = document.createElement('div');
+      d.id = 'boot-error';
+      d.textContent = 'App 腳本沒有啟動：瀏覽器可能禁用了 JavaScript，或腳本被攔截。請換 Chrome / Edge 打開，並把這段提示截圖發我。';
+      document.body.appendChild(d);
+    }, 2500);
+  </script>
 </body>
 </html>

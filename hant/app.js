@@ -1,4 +1,4 @@
-/* 室內設計 App · 前端 */
+﻿/* 室內設計 App · 前端 */
 (() => {
   'use strict';
 
@@ -1182,6 +1182,7 @@
         history.replaceState(null, '', location.pathname + location.hash);
         if (!location.hash) location.hash = '#/home';
         render();
+        window.__APP_BOOTED__ = true;
         return;
       } catch (err) {
         console.warn('auto login failed', err.message);
@@ -1193,12 +1194,14 @@
         await loadState();
         if (!location.hash) location.hash = '#/home';
         render();
+        window.__APP_BOOTED__ = true;
         return;
       } catch (err) {
         console.warn(err);
       }
     }
     renderLogin();
+    window.__APP_BOOTED__ = true;
   }
 
   boot();
