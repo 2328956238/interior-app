@@ -260,6 +260,10 @@
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 1280 } },
         audio: false,
       });
+      if (S.page !== 'scan') {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       st.stream = stream;
       st.detector = await ensureDetector();
       video.srcObject = stream;
