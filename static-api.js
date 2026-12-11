@@ -1,4 +1,4 @@
-﻿/*
+/*
  * 静态版 API：在 GitHub Pages 这类纯静态环境里，用与 Node 服务端相同的 REST 路径模拟后端。
  * 目的：前端代码与接口完全不用改，WhatsApp 仍然是队列 + 模拟发送，随时可以换回真服务。
  *
@@ -11,6 +11,7 @@
 
   const nativeFetch = window.fetch.bind(window);
   const SEED = window.__APP_DATA__;
+  const POINTS = window.__APP_POINTS__ || { points: [], segments: [], checks: [] };
   const PIN = { admin: '8888', worker: '6666' };
   const LANG_TAG = location.pathname.indexOf('/hant/') !== -1 ? 'hant' : 'simp';
   const DB_KEY = 'idapp_static_db_v1_' + LANG_TAG;
@@ -118,8 +119,77 @@
     });
   }
 
+  /* ---------------------------------------------------------------- points（QR 点位） */
+  const POINT_LISTS = () => [POINTS.points || [], POINTS.segments || [], POINTS.checks || []];
+  function findPoint(code) {
+    for (const list of POINT_LISTS()) {
+      const hit = list.find((x) => x.code === code);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  function pointRecord(code) {
+    if (!db.pointRecords) db.pointRecords = {};
+    if (!db.pointRecords[code]) db.pointRecords[code] = { checks: {}, photos: [], arrivals: [] };
+    const rec = db.pointRecords[code];
+    if (!rec.checks) rec.checks = {};
+    if (!rec.photos) rec.photos = [];
+    if (!rec.arrivals) rec.arrivals = [];
+    return rec;
+  }
+  function pointIsComplete(p, rec) {
+    const names = p.checks || [];
+    if (!names.length) return false;
+    return names.every((n) => rec && rec.checks && rec.checks[n] && rec.checks[n].done);
+  }
+  function pointDTO(p) {
+    const rec = pointRecord(p.code);
+    const checks = (p.checks || []).map((name) => ({
+      name,
+      done: !!(rec.checks[name] && rec.checks[name].done),
+      at: rec.checks[name] ? rec.checks[name].at : null,
+      by: rec.checks[name] ? rec.checks[name].by : '',
+    }));
+    const done = checks.filter((c) => c.done).length;
+    return {
+      code: p.code, kind: p.kind, type: p.type, room: p.room, position: p.position,
+      label: p.label, unit: p.unit, card: p.card, cardCode: String(p.card || '').split(' ')[0],
+      note: p.note, w21: p.w21 || [], checks,
+      doneCount: done, totalChecks: checks.length,
+      complete: checks.length > 0 && done === checks.length,
+      photos: rec.photos, arrivals: rec.arrivals,
+    };
+  }
+  function pointSummary() {
+    const out = {};
+    for (const list of POINT_LISTS()) {
+      for (const p of list) {
+        if (p.stick === '否') continue;
+        const code = String(p.card || '').split(' ')[0];
+        if (!code) continue;
+        if (!out[code]) out[code] = { total: 0, done: 0 };
+        out[code].total++;
+        if (db.pointRecords && pointIsComplete(p, db.pointRecords[p.code])) out[code].done++;
+      }
+    }
+    return out;
+  }
+
+  function lockInfo(c) {
+    if (c.forceUnlocked) return { locked: false, lockReason: '', forceUnlocked: true };
+    if (c.status !== '未开始') return { locked: false, lockReason: '', forceUnlocked: false };
+    const earlierStage = db.cards
+      .filter((x) => x.stage < c.stage && x.status !== '已完成')
+      .sort((a, b) => a.seq - b.seq)[0];
+    if (earlierStage) {
+      return { locked: true, lockReason: '上一阶段「' + earlierStage.code + ' ' + earlierStage.category + '」未完成', forceUnlocked: false };
+    }
+    return { locked: false, lockReason: '', forceUnlocked: false };
+  }
+
   function cardDTO(c, user) {
     const admin = user.role === 'admin';
+    const lk = lockInfo(c);
     const base = {
       id: c.id, code: c.code, seq: c.seq, categoryKey: c.categoryKey, category: c.category,
       trade: c.trade, stage: c.stage, title: c.title, note: c.note, acceptance: c.acceptance,
@@ -127,6 +197,7 @@
       startDate: c.startDate, dueDate: c.dueDate, actualStart: c.actualStart, actualEnd: c.actualEnd,
       status: c.status, tasks: c.tasks, photos: c.photos, log: publicLog(c.log, admin), docCount: c.docs.length,
       progress: taskProgress(c.tasks), canSeePrice: admin,
+      locked: lk.locked, lockReason: lk.lockReason, forceUnlocked: lk.forceUnlocked,
     };
     base.docs = admin
       ? c.docs
@@ -199,7 +270,7 @@
     return s;
   }
 
-  async function route(path, method, body, init) {
+  async function route(path, method, body, init, query) {
     const p = path.replace(/\/+$/, '') || '/';
 
     if (p === '/api/health') {
@@ -245,13 +316,110 @@
         messages: visibleMessages(user),
         stats: statsFor(user),
         meta: db.meta,
+        pointSummary: pointSummary(),
         user,
         serverTime: new Date().toISOString(),
         staticMode: true,
       });
     }
 
-    let m = p.match(/^\/api\/cards\/([^/]+)$/);
+    let m;
+    if (p === '/api/points' && method === 'GET') {
+      const card = trim(query ? query.get('card') : '');
+      const list = [];
+      for (const group of POINT_LISTS()) {
+        for (const pt of group) {
+          if (pt.stick === '否') continue;
+          if (card && !String(pt.card || '').startsWith(card)) continue;
+          const d = pointDTO(pt);
+          list.push({
+            code: pt.code, kind: pt.kind, label: pt.label, card: pt.card,
+            room: pt.room, position: pt.position,
+            doneCount: d.doneCount, totalChecks: d.totalChecks, complete: d.complete,
+          });
+        }
+      }
+      return ok({ points: list });
+    }
+
+    if (p === '/api/points/dashboard' && method === 'GET') {
+      const rows = {};
+      for (const group of POINT_LISTS()) {
+        for (const pt of group) {
+          if (pt.stick === '否') continue;
+          const rec = db.pointRecords && db.pointRecords[pt.code];
+          const done = pointIsComplete(pt, rec);
+          for (const w of (pt.w21 || [])) {
+            const key = String(w.doc || '') + '|' + String(w.rowNo || '');
+            if (!rows[key]) rows[key] = {
+              doc: w.doc, rowNo: w.rowNo, code: w.code,
+              desc: w.descShort || w.descFull || w.desc, unit: w.unit,
+              planQty: Number(w.qty) || 0, totalPoints: 0, doneQty: 0,
+            };
+            rows[key].totalPoints++;
+            if (done) rows[key].doneQty++;
+          }
+        }
+      }
+      const list = Object.values(rows)
+        .map((r) => ({ ...r, remaining: Math.max(0, r.planQty - r.doneQty) }))
+        .sort((a, b) => String(a.doc).localeCompare(String(b.doc)) || (a.rowNo || 0) - (b.rowNo || 0));
+      return ok({ rows: list });
+    }
+
+    m = p.match(/^\/api\/points\/([^/]+)$/);
+    if (m && method === 'GET') {
+      const pt = findPoint(decodeURIComponent(m[1]));
+      return pt ? ok({ point: pointDTO(pt) }) : fail(404, '点位不存在');
+    }
+
+    m = p.match(/^\/api\/points\/([^/]+)\/check$/);
+    if (m && method === 'POST') {
+      const pt = findPoint(decodeURIComponent(m[1]));
+      if (!pt) return fail(404, '点位不存在');
+      const item = trim(body.item);
+      if (!(pt.checks || []).includes(item)) return fail(400, '检查点不存在');
+      const rec = pointRecord(pt.code);
+      rec.checks[item] = { done: !!body.done, at: new Date().toISOString(), by: user.name };
+      if (!saveDb()) return fail(507, '这台设备存储空间已满，请先重置演示数据');
+      return ok({ point: pointDTO(pt) });
+    }
+
+    m = p.match(/^\/api\/points\/([^/]+)\/arrive$/);
+    if (m && method === 'POST') {
+      const pt = findPoint(decodeURIComponent(m[1]));
+      if (!pt) return fail(404, '点位不存在');
+      const rec = pointRecord(pt.code);
+      rec.arrivals.unshift({ at: new Date().toISOString(), by: user.name });
+      if (!saveDb()) return fail(507, '这台设备存储空间已满，请先重置演示数据');
+      return ok({ point: pointDTO(pt) });
+    }
+
+    m = p.match(/^\/api\/points\/([^/]+)\/photo$/);
+    if (m && method === 'POST') {
+      const pt = findPoint(decodeURIComponent(m[1]));
+      if (!pt) return fail(404, '点位不存在');
+      const dataUrl = typeof body.dataUrl === 'string' && body.dataUrl.indexOf('data:image/') === 0 ? body.dataUrl : '';
+      if (!dataUrl) return fail(400, '图片为空');
+      if (Math.round(dataUrl.length * 0.75) > 4 * 1024 * 1024) return fail(413, '图片太大，上限 4MB');
+      const rec = pointRecord(pt.code);
+      if (rec.photos.length >= 6) rec.photos.pop();
+      const photo = {
+        id: 'QPH-' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 6).toUpperCase(),
+        url: dataUrl,
+        caption: trim(body.caption) || (pt.label || pt.code),
+        at: new Date().toISOString(),
+        by: user.name,
+      };
+      rec.photos.unshift(photo);
+      if (!saveDb()) {
+        rec.photos.shift();
+        return fail(507, '这台设备的存储空间已满，请先重置演示数据或删掉旧照片');
+      }
+      return ok({ point: pointDTO(pt) });
+    }
+
+    m = p.match(/^\/api\/cards\/([^/]+)$/);
     if (m && method === 'GET') {
       const card = db.cards.find((c) => c.id === decodeURIComponent(m[1]));
       return card ? ok({ card: cardDTO(card, user) }) : fail(404, '工作卡不存在');
@@ -291,6 +459,11 @@
       const card = db.cards.find((c) => c.id === decodeURIComponent(m[1]));
       if (!card) return fail(404, '工作卡不存在');
       if (user.role === 'worker' && card.workerId !== user.workerId && !user.isManager) return fail(403, '这张卡不是你的工作卡');
+      if (lockInfo(card).locked && user.role !== 'admin') return fail(403, '这张卡还没解锁');
+      if (next === '已完成') {
+        const missing = (card.tasks || []).filter((t) => !(card.photos || []).some((p) => p.taskId === t.id));
+        if (missing.length) return fail(400, `还有 ${missing.length} 个工序没有照片，先逐项拍照`);
+      }
       const prev = card.status;
       card.status = next;
       if (next === '进行中' && !card.actualStart) card.actualStart = today();
@@ -310,6 +483,7 @@
       const card = db.cards.find((c) => c.id === decodeURIComponent(m[1]));
       if (!card) return fail(404, '工作卡不存在');
       if (user.role === 'worker' && card.workerId !== user.workerId && !user.isManager) return fail(403, '这张卡不是你的工作卡');
+      if (lockInfo(card).locked && user.role !== 'admin') return fail(403, '这张卡还没解锁');
       const pool = ['./media/site-1.jpg', './media/site-2.jpg', './media/site-3.jpg'];
       const dataUrl = typeof body.dataUrl === 'string' && body.dataUrl.indexOf('data:image/') === 0 ? body.dataUrl : '';
       if (dataUrl) {
@@ -320,9 +494,11 @@
         }
       }
       const photo = {
+        id: 'PH-' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 6).toUpperCase(),
         url: dataUrl || pool[card.photos.length % pool.length],
         caption: trim(body.caption) || (dataUrl ? '现场拍照' : '现场照片'),
         at: new Date().toISOString(), by: user.name, demo: !dataUrl,
+        taskId: trim(body.taskId) || '', taskTitle: trim(body.taskTitle) || '',
       };
       card.photos.unshift(photo);
       card.log.unshift({ at: new Date().toISOString(), type: 'photo', text: `${dataUrl ? '拍照' : '上传'}现场照片：${photo.caption}`, by: user.name });
@@ -333,6 +509,55 @@
         return fail(507, '这台设备的存储空间已满，请先重置演示数据，或删掉旧照片');
       }
       return ok({ card: cardDTO(card, user), photo });
+    }
+
+    m = p.match(/^\/api\/cards\/([^/]+)\/photos\/([^/]+)$/);
+    if (m && method === 'PATCH') {
+      const card = db.cards.find((c) => c.id === decodeURIComponent(m[1]));
+      if (!card) return fail(404, '工作卡不存在');
+      if (user.role === 'worker' && card.workerId !== user.workerId && !user.isManager) return fail(403, '这张卡不是你的工作卡');
+      const key = decodeURIComponent(m[2]);
+      const photo = (card.photos || []).find((x) => x.id === key || x.url === key);
+      if (!photo) return fail(404, '照片不存在');
+      const targetId = trim(body.targetCardId);
+      const target = targetId && targetId !== card.id ? db.cards.find((c) => c.id === targetId) : card;
+      if (!target) return fail(404, '目标工作卡不存在');
+      if (target.id !== card.id && user.role === 'worker' && target.workerId !== user.workerId && !user.isManager) return fail(403, '目标工作卡不是你的');
+      const task = target.tasks.find((t) => t.id === trim(body.taskId));
+      if (!task) return fail(400, '请选择具体节点');
+      photo.taskId = task.id;
+      photo.taskTitle = task.title;
+      photo.caption = task.title;
+      if (target.id !== card.id) {
+        card.photos = (card.photos || []).filter((x) => x !== photo);
+        target.photos = target.photos || [];
+        target.photos.unshift(photo);
+        card.log.unshift({ at: new Date().toISOString(), type: 'photo', text: `照片移到 ${target.code} ${target.category}：${task.title}`, by: user.name });
+        target.log.unshift({ at: new Date().toISOString(), type: 'photo', text: `照片从 ${card.code} ${card.category} 移入：${task.title}`, by: user.name });
+        card.updatedAt = target.updatedAt = new Date().toISOString();
+        saveDb();
+        return ok({ card: cardDTO(card, user), target: cardDTO(target, user), photo });
+      }
+      card.log.unshift({ at: new Date().toISOString(), type: 'photo', text: `照片改分配到：${task.title}`, by: user.name });
+      card.updatedAt = new Date().toISOString();
+      saveDb();
+      return ok({ card: cardDTO(card, user), photo });
+    }
+
+    if (m && method === 'DELETE') {
+      const card = db.cards.find((c) => c.id === decodeURIComponent(m[1]));
+      if (!card) return fail(404, '工作卡不存在');
+      if (user.role === 'worker' && card.workerId !== user.workerId && !user.isManager) return fail(403, '这张卡不是你的工作卡');
+      const key = decodeURIComponent(m[2]);
+      const idx = (card.photos || []).findIndex((x) => x.id === key || x.url === key);
+      if (idx < 0) return fail(404, '照片不存在');
+      const [photo] = card.photos.splice(idx, 1);
+      const missing = (card.tasks || []).some((t) => !(card.photos || []).some((p) => p.taskId === t.id));
+      if (card.status === '已完成' && missing) { card.status = '进行中'; card.actualEnd = null; }
+      card.log.unshift({ at: new Date().toISOString(), type: 'photo', text: `删除照片：${photo.taskTitle || photo.caption || '现场照片'}`, by: user.name });
+      card.updatedAt = new Date().toISOString();
+      saveDb();
+      return ok({ card: cardDTO(card, user) });
     }
 
     m = p.match(/^\/api\/cards\/([^/]+)\/docs$/);
@@ -404,6 +629,10 @@
         if (!Number.isFinite(q)) return fail(400, '金额不合法');
         card.log.unshift({ at: new Date().toISOString(), type: 'edit', text: `报价：${fmt(card.price.quote)} → ${fmt(q)}`, by: user.name });
         card.price.quote = q;
+      }
+      if (body.forceUnlocked != null) {
+        card.forceUnlocked = !!body.forceUnlocked;
+        card.log.unshift({ at: new Date().toISOString(), type: 'edit', text: card.forceUnlocked ? '管理员解锁工作卡' : '管理员重新锁定工作卡', by: user.name });
       }
       card.updatedAt = new Date().toISOString();
       saveDb();
@@ -486,9 +715,11 @@
       body = {};
     }
     const method = (init.method || 'GET').toUpperCase();
+    const qsIndex = url.indexOf('?');
+    const query = new URLSearchParams(qsIndex >= 0 ? url.slice(qsIndex + 1) : '');
 
     try {
-      return await route(path, method, body, init);
+      return await route(path, method, body, init, query);
     } catch (err) {
       console.error('[static-api]', err);
       return fail(500, err.message || '服务器错误');

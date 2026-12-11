@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
@@ -17,6 +17,7 @@
     (function () {
       try {
         if (location.pathname.indexOf('/hant/') !== -1) return;
+        if (location.hostname.indexOf('github.io') === -1) return;
         var saved = localStorage.getItem('idapp_lang');
         var lang = saved || navigator.language || '';
         if (lang === 'hant' || /^zh-(HK|TW|MO|Hant)/i.test(lang)) {
@@ -32,7 +33,10 @@
   <div id="app"></div>
   <div id="sheet-root"></div>
   <div id="toast" role="status" aria-live="polite"></div>
+  <script src="./vendor/qrcode.js"></script>
+  <script src="./vendor/jsQR.js"></script>
   <script src="./data.js"></script>
+  <script src="./points.js"></script>
   <script src="./static-api.js"></script>
   <script src="./app.js"></script>
   <script>

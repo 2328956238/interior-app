@@ -1,4 +1,4 @@
-﻿/* 室内设计 App · 前端 */
+/* 室内设计 App · 前端 */
 (() => {
   'use strict';
 
@@ -28,6 +28,9 @@
     pin: '',
     pinError: '',
     installPrompt: null,
+    batch: null,
+    point: null,
+    scan: { stream: null, raf: 0, detector: null, busy: false, starting: false, error: '' },
     loading: true,
   };
 
@@ -54,6 +57,8 @@
     out: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4.5H6v15h8M10 12h10M17 9l3 3-3 3"/></svg>',
     edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="m4 20 4.5-1 10-10-3.5-3.5-10 10Z"/><path d="m13.5 6.5 3.5 3.5"/></svg>',
     play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5Z"/></svg>',
+    scan: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V5.7A1.7 1.7 0 0 1 5.7 4H9"/><path d="M15 4h3.3A1.7 1.7 0 0 1 20 5.7V9"/><path d="M20 15v3.3a1.7 1.7 0 0 1-1.7 1.7H15"/><path d="M9 20H5.7A1.7 1.7 0 0 1 4 18.3V15"/><path d="M4 12h16"/></svg>',
+    qr: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1.1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.1"/><path d="M13.5 13.5h3.2v3.2h-3.2zM18.2 18.2h2.3v2.3h-2.3zM13.5 19.2h2M19 13.5h1.5"/></svg>',
   };
 
   const STAGE = {
@@ -120,7 +125,396 @@
   const daysLeft = (s) => Math.ceil((Date.parse(s) - Date.parse(today())) / 86400000);
 
   const isHant = () => location.pathname.indexOf('/hant/') !== -1;
+  const isLan = () => ['192.168.7.126', '127.0.0.1', 'localhost'].indexOf(location.hostname) !== -1;
   const langHref = () => (isHant() ? '../' : './hant/') + (location.hash || '');
+  // 静态资源相对路径：放在 /hant/ 子目录时要回上一级
+  const assetPath = (p) => (isHant() ? '../' : '') + p;
+
+  /* ---------------------------------------------------------------- qr utils */
+  // App 根地址：去掉 hash 与 index.html，扫码后直接进首页 / 指定点位
+  function appBaseUrl() {
+    const path = location.pathname.replace(/index\.html$/, '');
+    return location.origin + (path.endsWith('/') ? path : path + '/');
+  }
+  function pointUrl(code) {
+    return appBaseUrl() + '#/q/' + encodeURIComponent(code);
+  }
+
+  // 用 qrcode-generator 生成 SVG（不联网、任何主机都能用）
+  function qrMarkup(text, px) {
+    if (typeof qrcode !== 'function' || !text) return '';
+    try {
+      const qr = qrcode(0, 'M');
+      qr.addData(String(text));
+      qr.make();
+      const modules = qr.getModuleCount();
+      const cell = Math.max(2, Math.round((px || 220) / (modules + 8)));
+      return qr.createSvgTag({ cellSize: cell, margin: cell * 2, scalable: true, alt: String(text) });
+    } catch (err) {
+      console.warn('[qr]', err);
+      return '';
+    }
+  }
+
+  function qrPngDataUrl(text, px = 720) {
+    return new Promise((resolve) => {
+      const svg = qrMarkup(text, 240);
+      if (!svg) return resolve('');
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement('canvas');
+        c.width = c.height = px;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, px, px);
+        ctx.drawImage(img, 0, 0, px, px);
+        resolve(c.toDataURL('image/png'));
+      };
+      img.onerror = () => resolve('');
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    });
+  }
+
+  async function downloadQr(text, filename) {
+    const url = await qrPngDataUrl(text);
+    if (!url) return toast('二维码生成失败');
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename || 'qrcode.png';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('已复制：' + text);
+    } catch (e) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); toast('已复制链接'); } catch (e2) { toast('复制失败，请长按选择'); }
+      ta.remove();
+    }
+  }
+
+  /* ---------------------------------------------------------------- scan */
+  function scanLog() {
+    try { return JSON.parse(safeGet('idapp_scan_log') || '[]'); } catch (e) { return []; }
+  }
+  function pushScanLog(entry) {
+    const list = scanLog().filter((x) => x.hash !== entry.hash);
+    list.unshift(entry);
+    safeSet('idapp_scan_log', JSON.stringify(list.slice(0, 8)));
+  }
+
+  async function ensureDetector() {
+    if (S.scan.detector !== null) return S.scan.detector;
+    let detector = false;
+    try {
+      if ('BarcodeDetector' in window) {
+        const formats = await window.BarcodeDetector.getSupportedFormats();
+        if (formats && formats.indexOf('qr_code') !== -1) detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+      }
+    } catch (e) { /* 用 jsQR 兜底 */ }
+    S.scan.detector = detector;
+    return detector;
+  }
+
+  function stopScanCamera() {
+    const st = S.scan;
+    if (st.raf) { clearTimeout(st.raf); st.raf = 0; }
+    if (st.stream) {
+      st.stream.getTracks().forEach((t) => t.stop());
+      st.stream = null;
+    }
+    st.busy = false;
+    const stage = $('#scan-stage');
+    if (stage) stage.classList.remove('live');
+    document.body.classList.remove('scanning');
+  }
+
+  async function startScanCamera() {
+    const st = S.scan;
+    if (st.stream) return;
+    if (st.starting) return;
+    const stage = $('#scan-stage');
+    const video = $('#scan-video');
+    if (!stage || !video) return;
+
+    if (!window.isSecureContext) {
+      toast('HTTP 页面不能直接开相机，请用「拍照扫描」');
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      toast('这个浏览器不支持相机，请用「拍照扫描」');
+      return;
+    }
+
+    st.starting = true;
+    st.error = '';
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 1280 } },
+        audio: false,
+      });
+      st.stream = stream;
+      st.detector = await ensureDetector();
+      video.srcObject = stream;
+      await video.play();
+      stage.classList.add('live');
+      st.raf = setTimeout(scanTick, 300);
+    } catch (err) {
+      console.warn('[scan]', err);
+      const name = err && err.name;
+      st.error = name === 'NotAllowedError' ? '相机权限被拒绝' : name === 'NotFoundError' ? '没有找到相机' : (err.message || '相机打不开');
+      const errBox = $('#scan-error');
+      if (errBox) {
+        errBox.textContent = st.error + '：可以在浏览器地址栏的权限设置里允许相机，或改用「拍照扫描」。';
+        errBox.classList.remove('hidden');
+      }
+      toast(st.error);
+    } finally {
+      st.starting = false;
+    }
+  }
+
+  async function scanTick() {
+    const st = S.scan;
+    st.raf = 0;
+    if (!st.stream) return;
+    const video = $('#scan-video');
+    if (!video || video.readyState < 2 || !video.videoWidth) {
+      st.raf = setTimeout(scanTick, 250);
+      return;
+    }
+    if (st.busy) return;
+    st.busy = true;
+    try {
+      let text = '';
+      if (st.detector) {
+        const codes = await st.detector.detect(video);
+        if (codes && codes.length) text = codes[0].rawValue || '';
+      }
+      if (!text && typeof jsQR === 'function') {
+        const canvas = $('#scan-canvas');
+        const w = Math.min(720, video.videoWidth);
+        const h = Math.round((video.videoHeight / video.videoWidth) * w);
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(video, 0, 0, w, h);
+        const img = ctx.getImageData(0, 0, w, h);
+        const found = jsQR(img.data, w, h, { inversionAttempts: 'attemptBoth' });
+        if (found && found.data) text = found.data;
+      }
+      st.busy = false;
+      if (text) return handleScan(text);
+    } catch (err) {
+      st.busy = false;
+      console.warn('[scan frame]', err);
+    }
+    if (st.stream) st.raf = setTimeout(scanTick, 180);
+  }
+
+  async function decodeQrFromImage(file) {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = reject;
+        i.src = objectUrl;
+      });
+      const max = 1000;
+      const scale = Math.min(1, max / Math.max(img.width || 1, img.height || 1));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, w, h);
+      const detector = await ensureDetector();
+      if (detector) {
+        try {
+          const codes = await detector.detect(canvas);
+          if (codes && codes.length) return codes[0].rawValue || '';
+        } catch (e) { /* 继续用 jsQR */ }
+      }
+      if (typeof jsQR === 'function') {
+        const data = ctx.getImageData(0, 0, w, h);
+        const found = jsQR(data.data, w, h, { inversionAttempts: 'attemptBoth' });
+        if (found && found.data) return found.data;
+      }
+      return '';
+    } finally {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+
+  function scanFromPhoto() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.setAttribute('capture', 'environment');
+    input.style.position = 'fixed';
+    input.style.left = '-9999px';
+    document.body.appendChild(input);
+    input.addEventListener('change', async () => {
+      const file = (input.files || [])[0];
+      input.remove();
+      if (!file) return;
+      toast('正在识别图片…');
+      try {
+        const text = await decodeQrFromImage(file);
+        if (text) await handleScan(text);
+        else showScanFail('', '这张图里没找到二维码。让二维码占满画面、对焦清楚再拍一次，或直接输入编码。');
+      } catch (err) {
+        console.warn(err);
+        showScanFail('', '图片读取失败，换一张试试。');
+      }
+    }, { once: true });
+    input.click();
+  }
+
+  // 把扫到的内容解析成 App 内路由：支持完整网址、#/q/xxx、点位编码、工作卡编码
+  async function resolveScan(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return null;
+
+    const byHash = text.match(/#\/(q|card)\/([A-Za-z0-9._-]+)/);
+    if (byHash) {
+      if (byHash[1] === 'card') return { hash: '#/card/' + byHash[2], code: byHash[2], title: '', kind: 'card' };
+      return pointScanTarget(byHash[2]);
+    }
+
+    if (/^https?:\/\//i.test(text) || /^www\./i.test(text)) {
+      let url = null;
+      try { url = new URL(/^www\./i.test(text) ? 'http://' + text : text); } catch (e) { return null; }
+      const m = url.pathname.match(/\/(?:q|point)\/([A-Za-z0-9._-]+)/i);
+      if (m) return pointScanTarget(m[1]);
+      if (url.hash && url.hash.indexOf('#/card/') === 0) return { hash: url.hash, code: url.hash.split('/').pop(), title: '', kind: 'card' };
+      if (S.data && /(^|\/)interior-app\/?$/i.test(url.pathname)) return { hash: '#/home', code: '', title: 'App 首页', kind: 'home' };
+      return null;
+    }
+
+    const code = text.toUpperCase().replace(/\s+/g, '');
+    if (S.data) {
+      const card = S.data.cards.find((c) => String(c.code).toUpperCase() === code);
+      if (card) return { hash: '#/card/' + card.id, code: card.code, title: card.category, kind: 'card' };
+    }
+    if (/^(P|R|S|C)-\d{1,3}[A-Z]?(-[AB])?$/.test(code)) return pointScanTarget(code);
+    return null;
+  }
+
+  async function pointScanTarget(code) {
+    const clean = String(code || '').toUpperCase();
+    if (!/^(P|R|S|C)-\d{1,3}[A-Z]?(-[AB])?$/.test(clean)) return null;
+    try {
+      const data = await call('/points/' + encodeURIComponent(clean));
+      const p = data.point || {};
+      return { hash: '#/q/' + clean, code: clean, title: p.label || '', kind: 'point' };
+    } catch (err) {
+      return { hash: '', code: clean, error: err.message || '点位不存在' };
+    }
+  }
+
+  async function handleScan(raw) {
+    const target = await resolveScan(raw);
+    stopScanCamera();
+    const stage = $('#scan-stage');
+    if (stage) stage.classList.remove('live');
+
+    if (!target) return showScanFail(String(raw || ''), '认不出这个二维码。它可能是旧标签、别的系统，或者只是一段普通文字。');
+    if (target.error) return showScanFail(String(raw || ''), target.error);
+
+    pushScanLog({ hash: target.hash, code: target.code || '', title: target.title || '', at: new Date().toISOString() });
+    if (target.kind === 'home') {
+      toast('这是 App 首页二维码');
+      closeSheet();
+      location.hash = '#/home';
+      return;
+    }
+    if (navigator.vibrate) { try { navigator.vibrate(55); } catch (e) { /* ignore */ } }
+    toast('已识别 ' + (target.code || '二维码'));
+    setTimeout(() => {
+      closeSheet();
+      location.hash = target.hash;
+      window.scrollTo({ top: 0 });
+    }, 450);
+  }
+
+  function showScanFail(raw, message) {
+    openSheet(`
+      <h3>没有认出来</h3>
+      <p class="sheet-sub">${esc(message || '')}</p>
+      ${raw ? `<div class="note-box mono" style="word-break:break-all;margin-bottom:12px">${esc(raw)}</div>` : ''}
+      <div class="form-field"><label>手动输入编码</label><input id="scan-fail-input" placeholder="P-001 / S-01-A / ID-08" /></div>
+      <div class="row" style="gap:8px">
+        <button class="btn" style="flex:1" data-act="close-sheet">关闭</button>
+        <button class="btn primary" style="flex:1" data-act="scan-open">打开</button>
+      </div>`);
+    const input = $('#scan-fail-input');
+    if (input) setTimeout(() => input.focus(), 120);
+  }
+
+  function renderScan() {
+    stopScanCamera();
+    S.scan.detector = null;
+    ensureDetector();
+    const logged = scanLog();
+    const secure = window.isSecureContext;
+    const content = `
+      <div class="scan-stage" id="scan-stage">
+        <video id="scan-video" playsinline muted autoplay></video>
+        <canvas id="scan-canvas" class="hidden"></canvas>
+        <div class="scan-placeholder">
+          ${I.scan}
+          <b>对准点位标签上的二维码</b>
+          <span>识别后自动打开「到达 · 检查点 · 拍照」页面</span>
+        </div>
+        <div class="scan-frame"><i></i><i></i><i></i><i></i></div>
+      </div>
+      <p id="scan-error" class="scan-error hidden"></p>
+      <div class="row" style="gap:8px;margin-top:10px">
+        <button class="btn primary" style="flex:1" data-act="scan-start">${I.scan} 开启相机</button>
+        <button class="btn" style="flex:1" data-act="scan-photo">${I.camera} 拍照扫描</button>
+      </div>
+      <button class="btn ghost small" style="width:100%;margin-top:8px" data-act="scan-stop">停止相机</button>
+      <p class="tiny muted" style="margin:10px 0 0;line-height:1.55">${secure ? '相机权限只用于扫码，不会保存画面。' : '现在是 HTTP 局域网地址，浏览器不允许直接开相机；点「拍照扫描」拍一张标签即可，或用 HTTPS 地址打开。'}</p>
+
+      <div class="form-field" style="margin-top:18px">
+        <label>手动输入编码</label>
+        <div class="row" style="gap:8px">
+          <input id="scan-input" placeholder="P-001 / S-01-A / C-01 / ID-08" enterkeyhint="go" />
+          <button class="btn" data-act="scan-open" style="flex:none">打开</button>
+        </div>
+      </div>
+
+      <section class="section">
+        <div class="section-head"><h2>最近扫码</h2><span class="tiny muted">${logged.length} 条</span></div>
+        <div class="card pad" style="padding:4px 16px">
+          ${logged.length ? logged.map((x) => `
+            <button class="rowline" data-act="scan-recent" data-hash="${esc(x.hash)}">
+              <span class="l">${I.qr}<span>${esc(x.code || 'App 首页')}<br><span class="tiny muted">${esc(x.title || '')}</span></span></span>
+              <span class="r" style="white-space:nowrap">${timeAgo(x.at)} ›</span>
+            </button>`).join('') : `<div class="empty" style="padding:24px">${I.qr}<div>扫过的点位会出现在这里</div></div>`}
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="note-box">
+          <b>现场用法：</b>贴好点位标签 → 手机扫码 → 确认到达 → 勾 5 个检查点 → 拍照上传。工作卡的「QR 点位」会实时显示完成数。<br><br>
+          <b>标签：</b>「我的 → 下载 QR 标签」有 111 张 A4 标签；单个点位也可以在点位页里放大二维码补印。
+        </div>
+      </section>
+      <div style="height:16px"></div>`;
+    shell(content, { title: '扫码', sub: '点位二维码 · 到达与检查点' });
+  }
+
 
   function updatePinUI() {
     $$('.pin-dots span').forEach((el, i) => el.classList.toggle('on', S.pin.length > i));
@@ -215,7 +609,7 @@
     app.style.paddingBottom = '0';
     app.innerHTML = `
       <div class="login">
-        <a class="lang-link" data-lang-switch href="${langHref()}">${isHant() ? '简体' : '繁體'}</a>
+        ${isLan() ? '' : `<a class="lang-link" data-lang-switch href="${langHref()}">${isHant() ? '简体' : '繁體'}</a>`}
         <div class="brand">
           <div class="brand-mark">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -292,6 +686,7 @@
       <nav class="tabbar">
         ${navBtn('home', '概览', I.home)}
         ${navBtn('cards', '工作卡', I.grid)}
+        ${navBtn('scan', '扫码', I.scan)}
         ${navBtn('schedule', '时间表', I.cal)}
         ${navBtn('messages', '通知', I.chat, pendingCount())}
         ${navBtn('me', '我的', I.user)}
@@ -299,7 +694,7 @@
   }
 
   function navBtn(page, label, icon, badge) {
-    const on = S.page === page || (S.page === 'card' && page === 'cards');
+    const on = S.page === page || (S.page === 'card' && page === 'cards') || (S.page === 'q' && page === 'scan');
     return `<button data-act="nav" data-page="${page}" class="${on ? 'on' : ''}">
       ${icon}<span>${label}</span>
       ${badge ? `<span class="dot" style="opacity:1;background:var(--accent)"></span>` : ''}
@@ -327,7 +722,7 @@
     const content = `
       <section class="hero">
         <div class="top">
-          <span class="tag"><i></i>${esc(p.status)}</span>
+          ${Array.isArray(S.data.projects) ? `<button class="tag" data-act="projects" style="border:0;cursor:pointer"><i></i>${esc(p.status)} · 项目 ›</button>` : `<span class="tag"><i></i>${esc(p.status)}</span>`}
           <span class="date">${fullDate(p.startDate)} — ${fullDate(p.targetDate)}</span>
         </div>
         <h2>${esc(p.shortName)}</h2>
@@ -479,6 +874,316 @@
     });
   }
 
+  function openPhotoViewer(url, caption, cardId, photoId) {
+    const old = document.getElementById('photo-viewer');
+    if (old) old.remove();
+    const el = document.createElement('div');
+    el.id = 'photo-viewer';
+    el.className = 'photo-viewer';
+    el.innerHTML = `
+      <button class="pv-close" data-act="close-viewer" aria-label="关闭">×</button>
+      <img src="${esc(url)}" alt="${esc(caption || '')}"/>
+      <div class="pv-bar">
+        <span class="pv-cap">${esc(caption || '')}</span>
+        <span class="pv-actions">
+          ${cardId && photoId ? `<button class="btn small" data-act="reassign-photo" data-card="${cardId}" data-photo="${esc(photoId)}">重新分配节点</button>
+          <button class="btn small" data-act="move-photo" data-card="${cardId}" data-photo="${esc(photoId)}">换到另一张卡</button>
+          <button class="btn small" data-act="delete-photo" data-card="${cardId}" data-photo="${esc(photoId)}" style="color:var(--red)">删除照片</button>` : ''}
+        </span>
+      </div>`;
+    el.addEventListener('click', (e) => { if (e.target === el) el.remove(); });
+    document.body.appendChild(el);
+  }
+
+  function openTaskPicker(cardId) {
+    const card = S.data.cards.find((c) => c.id === cardId);
+    if (!card) return;
+    openSheet(`
+      <h3>选择节点再拍照</h3>
+      <p class="sheet-sub">照片会归到选中的工序节点；可以一次选多张。</p>
+      <div class="card pad" style="padding:2px 0">
+        ${card.tasks.map((t) => {
+          const n = card.photos.filter((p) => p.taskId === t.id).length;
+          return `<button class="rowline" data-act="task-photo" data-id="${card.id}" data-task="${t.id}">
+            <span class="l">${I.camera}<span>${esc(t.title)}</span></span>
+            <span class="r">${n ? n + ' 张' : '未拍照'} ›</span>
+          </button>`;
+        }).join('')}
+      </div>`);
+  }
+
+  function pickTaskPhotos(cardId, taskId) {
+    const card = S.data.cards.find((c) => c.id === cardId);
+    const task = card && card.tasks.find((t) => t.id === taskId);
+    if (!card || !task) return;
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.multiple = true;
+    input.style.position = 'fixed';
+    input.style.left = '-9999px';
+    document.body.appendChild(input);
+    input.addEventListener('change', async () => {
+      const files = Array.from(input.files || []);
+      input.remove();
+      if (!files.length) return;
+      let ok = 0;
+      for (let i = 0; i < files.length; i++) {
+        try {
+          toast(`正在上传 ${i + 1}/${files.length}…`);
+          const dataUrl = await compressImage(files[i]);
+          await call('/cards/' + cardId + '/photos', {
+            method: 'POST',
+            body: { caption: task.title, taskId, taskTitle: task.title, dataUrl },
+          });
+          ok++;
+        } catch (err) {
+          console.error(err);
+        }
+      }
+      await loadState();
+      render();
+      toast(`已上传 ${ok}/${files.length} 张到「${task.title}」`);
+    });
+    input.click();
+  }
+
+  function openReassignPhoto(cardId, photoId) {
+    const card = S.data.cards.find((c) => c.id === cardId);
+    const photo = card && card.photos.find((p) => p.id === photoId);
+    if (!card || !photo) { toast('找不到这张照片'); return; }
+    openSheet(`
+      <h3>重新分配节点</h3>
+      <p class="sheet-sub">这张照片现在属于「${esc(photo.taskTitle || photo.caption || '未分配')}」，改到：</p>
+      <div class="card pad">
+        <select id="reassign-task" style="width:100%;padding:11px;border:1px solid var(--line);border-radius:9px;font-size:13px">
+          ${card.tasks.map((t) => `<option value="${t.id}" ${t.id === photo.taskId ? 'selected' : ''}>${esc(t.title)}</option>`).join('')}
+        </select>
+      </div>
+      <button class="btn primary" data-act="save-photo-task" data-card="${card.id}" data-photo="${esc(photo.id)}" style="width:100%;margin-top:10px">保存分配</button>
+    `);
+  }
+
+  function openMovePhoto(cardId, photoId) {
+    const card = S.data.cards.find((c) => c.id === cardId);
+    const photo = card && card.photos.find((p) => p.id === photoId);
+    if (!card || !photo) { toast('找不到这张照片'); return; }
+    const cards = S.data.cards.filter((c) => c.id !== cardId && (admin() || S.user.isManager || c.workerId === S.user.workerId));
+    if (!cards.length) { toast('没有可移入的其他工作卡'); return; }
+    openSheet(`
+      <h3>换到另一张工作卡</h3>
+      <p class="sheet-sub">照片现在属于「${esc(card.code)} ${esc(card.category)}」的「${esc(photo.taskTitle || photo.caption || '未分配')}」。</p>
+      <div class="card pad" style="display:flex;flex-direction:column;gap:8px">
+        <label class="tiny muted">目标工作卡
+          <select id="move-card" style="width:100%;padding:10px;border:1px solid var(--line);border-radius:9px;margin-top:4px">
+            ${cards.map((c) => `<option value="${c.id}">${esc(c.code)} ${esc(c.category)}</option>`).join('')}
+          </select>
+        </label>
+        <label class="tiny muted">目标节点
+          <select id="move-task" style="width:100%;padding:10px;border:1px solid var(--line);border-radius:9px;margin-top:4px"></select>
+        </label>
+      </div>
+      <button class="btn primary" data-act="save-move-photo" data-card="${card.id}" data-photo="${esc(photo.id)}" style="width:100%;margin-top:10px">保存并移动</button>
+    `);
+    const cardSel = $('#move-card');
+    const taskSel = $('#move-task');
+    const fill = () => {
+      const target = cards.find((c) => c.id === cardSel.value) || cards[0];
+      taskSel.innerHTML = target.tasks.map((t) => `<option value="${t.id}">${esc(t.title)}</option>`).join('');
+    };
+    cardSel.addEventListener('change', fill);
+    fill();
+  }
+
+  function batchEligibleCards() {
+    return S.data.cards.filter((c) => !c.locked && (admin() || S.user.isManager || c.workerId === S.user.workerId));
+  }
+
+  function firstTaskId(card) {
+    const t = card.tasks.find((x) => x.state !== 'done') || card.tasks[0] || {};
+    return t.id || '';
+  }
+
+  function openBatchPhotos(fixedCardId, autoPick) {
+    const fixed = fixedCardId ? S.data.cards.find((c) => c.id === fixedCardId) : null;
+    const cards = fixed ? [fixed] : batchEligibleCards();
+    if (!cards.length) { toast('没有可上传的工作卡'); return; }
+    S.batch = { files: [], urls: [], assign: [], cards, fixedCardId: fixed ? fixed.id : '' };
+    openSheet(`
+      <h3>${fixed ? '选多张照片，再分配节点' : '批量上传照片'}</h3>
+      <p class="sheet-sub">${fixed ? `${esc(fixed.code)} ${esc(fixed.category)}：先选照片，再逐张选节点；可以先划好工序，也可以边做边拍。` : '一次可以选多张；每张都要指定工作卡和具体节点，才能上传。'}</p>
+      <label class="btn" style="display:block;text-align:center;margin:10px 0;cursor:pointer">
+        选择照片<input id="batch-input" type="file" accept="image/*" multiple style="display:none">
+      </label>
+      <div class="card pad" style="margin:6px 0;padding:10px 12px">
+        <div class="tiny muted">快速套用（可选）：先给全部照片选同一卡同一节点，再逐张改</div>
+        <div style="display:flex;gap:6px;margin-top:6px">
+          <select id="batch-all-card" style="flex:1;padding:8px;border:1px solid var(--line);border-radius:8px;font-size:12px">
+            <option value="">请选择工作卡</option>
+            ${cards.map((c) => `<option value="${c.id}">${esc(c.code)} ${esc(c.category)}</option>`).join('')}
+          </select>
+          <select id="batch-all-task" style="flex:1;padding:8px;border:1px solid var(--line);border-radius:8px;font-size:12px" disabled>
+            <option value="">先选工作卡</option>
+          </select>
+        </div>
+        <button class="btn small" id="batch-apply-all" style="width:100%;margin-top:6px">套用到全部照片</button>
+      </div>
+      <div id="batch-list" style="max-height:34vh;overflow:auto"></div>
+      <div id="batch-progress" class="tiny muted" style="margin:8px 0"></div>
+      <button class="btn primary" id="batch-submit" style="width:100%;margin-top:8px">上传全部</button>
+    `);
+    const input = document.getElementById('batch-input');
+    input.addEventListener('change', (e) => {
+      const files = Array.from(e.target.files || []);
+      S.batch.files = files;
+      S.batch.urls = files.map((f) => URL.createObjectURL(f));
+      S.batch.assign = files.map(() => ({ cardId: S.batch.fixedCardId || '', taskId: '' }));
+      renderBatchRows();
+    });
+    const allCard = document.getElementById('batch-all-card');
+    const allTask = document.getElementById('batch-all-task');
+    allCard.addEventListener('change', () => {
+      const card = cards.find((c) => c.id === allCard.value);
+      allTask.disabled = !card;
+      allTask.innerHTML = card
+        ? `<option value="">请选择节点</option>${card.tasks.map((t) => `<option value="${t.id}">${esc(t.title)}</option>`).join('')}`
+        : '<option value="">先选工作卡</option>';
+    });
+    if (fixed) {
+      allCard.value = fixed.id;
+      allTask.disabled = false;
+      allTask.innerHTML = `<option value="">请选择节点</option>` + fixed.tasks.map((t) => `<option value="${t.id}">${esc(t.title)}</option>`).join('');
+    }
+    document.getElementById('batch-apply-all').addEventListener('click', () => {
+      if (!S.batch.files.length) return toast('先选择照片');
+      if (!allCard.value || !allTask.value) return toast('先选工作卡和节点');
+      S.batch.assign = S.batch.files.map(() => ({ cardId: allCard.value, taskId: allTask.value }));
+      renderBatchRows();
+      toast('已套用到全部照片');
+    });
+    document.getElementById('batch-list').addEventListener('change', (e) => {
+      const ci = e.target.getAttribute('data-batch-card');
+      if (ci != null) {
+        const i = Number(ci);
+        S.batch.assign[i].cardId = e.target.value;
+        S.batch.assign[i].taskId = '';
+        renderBatchRows();
+        return;
+      }
+      const ti = e.target.getAttribute('data-batch-task');
+      if (ti != null) S.batch.assign[Number(ti)].taskId = e.target.value;
+    });
+    document.getElementById('batch-submit').addEventListener('click', submitBatch);
+    if (autoPick) input.click();
+  }
+
+  function renderBatchRows() {
+    const list = document.getElementById('batch-list');
+    if (!list || !S.batch) return;
+    const cards = (S.batch && S.batch.cards) || batchEligibleCards();
+    list.innerHTML = S.batch.files.map((f, i) => {
+      const a = S.batch.assign[i] || {};
+      const card = cards.find((c) => c.id === a.cardId);
+      const task = card && card.tasks.find((t) => t.id === a.taskId);
+      return `
+        <div style="display:flex;gap:10px;padding:10px 0;border-bottom:1px solid var(--line-2)">
+          <img src="${S.batch.urls[i]}" alt="" style="width:64px;height:64px;object-fit:cover;border-radius:8px;flex:none"/>
+          <div style="flex:1;min-width:0">
+            <div class="tiny muted" style="margin-bottom:4px">${i + 1}. ${esc(f.name)}</div>
+            <select data-batch-card="${i}" style="width:100%;padding:7px 8px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:12px">
+              <option value="">请选择工作卡</option>
+              ${cards.map((c) => `<option value="${c.id}" ${c.id === (card && card.id) ? 'selected' : ''}>${esc(c.code)} ${esc(c.category)}</option>`).join('')}
+            </select>
+            <select data-batch-task="${i}" ${card ? '' : 'disabled'} style="width:100%;margin-top:5px;padding:7px 8px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:12px">
+              ${card
+                ? `<option value="">请选择节点</option>${card.tasks.map((t) => `<option value="${t.id}" ${t.id === (task && task.id) ? 'selected' : ''}>${esc(t.title)}</option>`).join('')}`
+                : '<option value="">先选工作卡</option>'}
+            </select>
+          </div>
+        </div>`;
+    }).join('');
+  }
+
+  async function submitBatch() {
+    if (!S.batch || !S.batch.files.length) { toast('先选择照片'); return; }
+    const bad = S.batch.files.findIndex((_, i) => !S.batch.assign[i] || !S.batch.assign[i].cardId || !S.batch.assign[i].taskId);
+    if (bad >= 0) { toast(`第 ${bad + 1} 张还没选工作卡或节点`); return; }
+    const btn = document.getElementById('batch-submit');
+    const prog = document.getElementById('batch-progress');
+    if (btn) { btn.disabled = true; btn.textContent = '上传中…'; }
+    let ok = 0;
+    for (let i = 0; i < S.batch.files.length; i++) {
+      const a = S.batch.assign[i];
+      const card = S.data.cards.find((c) => c.id === a.cardId);
+      const task = card && card.tasks.find((t) => t.id === a.taskId);
+      if (prog) prog.textContent = `正在上传 ${i + 1} / ${S.batch.files.length}…`;
+      try {
+        const dataUrl = await compressImage(S.batch.files[i]);
+        await call(`/cards/${a.cardId}/photos`, {
+          method: 'POST',
+          body: { caption: task ? task.title : '现场照片', taskId: a.taskId, taskTitle: task ? task.title : '', dataUrl },
+        });
+        ok++;
+      } catch (err) {
+        console.error(err);
+      }
+    }
+    await loadState();
+    closeSheet();
+    toast(`已上传 ${ok} / ${S.batch.files.length} 张`);
+    render();
+  }
+
+  function openProjects() {
+    const list = Array.isArray(S.data.projects) ? S.data.projects : [];
+    const activeId = S.data.activeProjectId;
+    openSheet(`
+      <h3>项目</h3>
+      <p class="sheet-sub">当前：${esc(S.data.project.shortName)} · 共 ${list.length} 个项目</p>
+      <div class="card pad" style="padding:2px 0;margin-bottom:12px">
+        ${list.map((p) => `
+          <button class="rowline" data-act="switch-project" data-id="${p.id}">
+            <span class="l">${I.grid}<span>${esc(p.shortName)}<br><span class="tiny muted">${esc(p.address || '')} · ${p.cardCount} 张 · ${p.progress}%</span></span></span>
+            <span class="r">${p.id === activeId ? '当前' : '切换'} ›</span>
+          </button>`).join('')}
+      </div>
+      ${admin() ? `
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <button class="btn primary" data-act="new-project">${I.grid} 新建项目</button>
+        <button class="btn" data-act="edit-project">${I.edit} 编辑当前</button>
+        <button class="btn" data-act="restart-project">${I.play} 项目重启</button>
+        <button class="btn" data-act="delete-project" style="color:var(--red)">✕ 删除当前</button>
+      </div>
+      <p class="tiny muted" style="margin:10px 2px 0">项目重启会清空当前项目的进度、照片、单据和记录，保留项目资料与日期。</p>` : ''}
+    `);
+  }
+
+  function openProjectForm(mode) {
+    const cur = S.data.project;
+    const editing = mode === 'edit';
+    const v = (k) => (editing ? esc(cur[k] || '') : '');
+    openSheet(`
+      <h3>${editing ? '编辑项目' : '新建项目'}</h3>
+      <p class="sheet-sub">${editing ? '修改当前项目资料，不影响进度与照片。' : '新建后会复制 26 张标准工作卡（进度清零），并自动切换过去。'}</p>
+      <div class="card pad" style="display:flex;flex-direction:column;gap:9px">
+        <label class="tiny muted">项目名称<input id="pj-name" value="${v('name')}" placeholder="如：火炭骏景园 2 座 19 楼 E 室" style="width:100%;padding:10px;border:1px solid var(--line);border-radius:9px;margin-top:4px"></label>
+        <label class="tiny muted">简称<input id="pj-short" value="${v('shortName')}" placeholder="如：骏景园 19E" style="width:100%;padding:10px;border:1px solid var(--line);border-radius:9px;margin-top:4px"></label>
+        <label class="tiny muted">地址<input id="pj-address" value="${v('address')}" style="width:100%;padding:10px;border:1px solid var(--line);border-radius:9px;margin-top:4px"></label>
+        <label class="tiny muted">客户称呼<input id="pj-client" value="${v('clientName')}" style="width:100%;padding:10px;border:1px solid var(--line);border-radius:9px;margin-top:4px"></label>
+        <label class="tiny muted">客户 WhatsApp<input id="pj-wa" value="${v('clientWhatsApp')}" placeholder="+852 ..." style="width:100%;padding:10px;border:1px solid var(--line);border-radius:9px;margin-top:4px"></label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <label class="tiny muted">开工日期<input id="pj-start" type="date" value="${esc(cur.startDate || '')}" style="width:100%;padding:9px;border:1px solid var(--line);border-radius:9px;margin-top:4px"></label>
+          <label class="tiny muted">完工日期<input id="pj-target" type="date" value="${esc(cur.targetDate || '')}" style="width:100%;padding:9px;border:1px solid var(--line);border-radius:9px;margin-top:4px"></label>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <label class="tiny muted">面积<input id="pj-area" value="${v('area')}" placeholder="约 680 平方呎" style="width:100%;padding:10px;border:1px solid var(--line);border-radius:9px;margin-top:4px"></label>
+          <label class="tiny muted">合同金额（HK$）<input id="pj-amount" type="number" value="${editing ? Number(cur.contractAmount) || 0 : 0}" style="width:100%;padding:10px;border:1px solid var(--line);border-radius:9px;margin-top:4px"></label>
+        </div>
+      </div>
+      <button class="btn primary" data-act="save-project" data-id="${editing ? cur.id : ''}" style="width:100%;margin-top:10px">${editing ? '保存项目资料' : '新建并切换'}</button>
+    `);
+  }
+
   function pickDoc(cardId, kind) {
     const input = document.createElement('input');
     input.type = 'file';
@@ -593,7 +1298,7 @@
         </span>
         <span class="right">
           ${admin ? `<span class="price mono">${moneyShort(c.price ? c.price.quote : 0)}</span>` : ''}
-          <span class="pill ${STATUS_CLASS[c.status] || ''}" style="height:22px;font-size:10.5px">${c.status}</span>
+          ${c.locked ? `<span class="pill" style="height:22px;font-size:10.5px;background:#efe7db;color:#8a7d6b">未解锁</span>` : `<span class="pill ${STATUS_CLASS[c.status] || ''}" style="height:22px;font-size:10.5px">${c.status}</span>`}
         </span>
       </button>`;
   }
@@ -655,9 +1360,33 @@
     S.cardId = id;
     const admin = S.user.role === 'admin';
     const doneTasks = c.tasks.filter((t) => t.state === 'done').length;
+    const photoNodes = new Set(c.photos.map((p) => p.taskId).filter(Boolean)).size;
     const late = c.status !== '已完成' && c.dueDate < today();
     const w = S.data.workers.find((x) => x.id === c.workerId) || { color: '#999' };
     const canAct = admin || c.workerId === S.user.workerId || S.user.isManager;
+    const ps = S.data.pointSummary ? S.data.pointSummary[c.code] : null;
+
+    if (c.locked) {
+      const lockContent = `
+        <button class="back" data-act="nav" data-page="cards">${I.back} 返回</button>
+        <div class="detail-head">
+          <div>
+            <div class="code">${esc(c.code)} · 第 ${c.seq} 张</div>
+            <h2>${esc(c.category)}</h2>
+          </div>
+          <span class="pill" style="margin-top:4px;background:#efe7db;color:#8a7d6b">未解锁</span>
+        </div>
+        <div class="card pad" style="margin-top:14px;text-align:center;padding:28px 20px">
+          <div style="width:54px;height:54px;border-radius:50%;background:#efe7db;display:grid;place-items:center;margin:0 auto 14px;color:#8a7d6b">${I.lock}</div>
+          <h3 style="margin:0 0 8px">按顺序解锁</h3>
+          <p style="margin:0 0 6px;font-size:13px;color:var(--ink-2)">${esc(c.lockReason)}</p>
+          <p class="tiny muted" style="margin:0 0 18px">这张卡属于「${esc(STAGE[c.stage] || '')}」；前面的卡完成后会自动解锁，管理员也可以临时解锁。</p>
+          ${admin ? `<button class="btn primary" data-act="unlock-card" data-id="${c.id}" style="width:100%">${I.lock} 管理员解锁这张卡</button>` : `<div class="tiny muted">需要管理员解锁；施工师傅不能跳过顺序。</div>`}
+        </div>
+        <div style="height:20px"></div>`;
+      shell(lockContent, { title: '工作卡', sub: `${c.code} · 未解锁` });
+      return;
+    }
 
     const content = `
       <button class="back" data-act="nav" data-page="cards">${I.back} 返回</button>
@@ -673,7 +1402,9 @@
         <div class="bar-track"><i style="width:${c.progress}%;background:${c.status === '已完成' ? 'var(--green)' : 'linear-gradient(90deg,#c97c50,var(--accent))'}"></i></div>
         <b>${c.progress}%</b>
       </div>
-      <div class="tiny muted" style="margin-top:2px">${doneTasks} / ${c.tasks.length} 项工序完成</div>
+      <div class="tiny muted" style="margin-top:2px">${doneTasks} / ${c.tasks.length} 项工序完成 · 照片节点 ${photoNodes} / ${c.tasks.length}</div>
+
+      ${doneTasks === c.tasks.length && c.status !== '已完成' && photoNodes < c.tasks.length ? `<div class="notice" style="margin-top:12px;display:flex;gap:10px;align-items:center"><span style="flex:1">工序已全部划完，还差 ${c.tasks.length - photoNodes} 个节点照片</span><button class="btn small" data-act="batch-photos" data-id="${c.id}">统一上传</button></div>` : ''}
 
       <div class="meta-grid">
         <div class="cell"><span>施工师傅</span><b>${esc(c.workerName)}</b></div>
@@ -688,12 +1419,19 @@
         <div><span>已施工</span><b>${elapsedText(c.actualStart)}</b></div>
       </div>
 
+      ${ps ? `<section class="section">
+        <div class="section-head"><h2>QR 点位</h2><span class="tiny muted">${ps.done} / ${ps.total} 完成</span></div>
+        <div class="card pad" style="padding:6px 16px">
+          <button class="rowline" data-act="point-list" data-code="${esc(c.code)}"><span class="l">${I.grid}<span>查看点位列表（${ps.total} 个）</span></span><span class="r">${ps.done} 已完成 ›</span></button>
+        </div>
+      </section>` : ''}
+
       ${canAct ? `
       <div class="actions">
         ${c.status === '未开始' ? `<button class="btn primary" data-act="status" data-id="${c.id}" data-status="进行中">${I.play} 开始施工</button>` : ''}
         ${c.status === '进行中' ? `<button class="btn accent" data-act="status" data-id="${c.id}" data-status="已完成">${I.check} 完工提交</button>` : ''}
         ${c.status === '已完成' ? `<button class="btn" disabled>${I.check} 已完工</button>` : ''}
-        <button class="btn" data-act="photo" data-id="${c.id}">${I.camera} 拍照上传</button>
+        <button class="btn" data-act="batch-photos" data-id="${c.id}">${I.image} 选多张照片</button>
       </div>` : `<div class="notice" style="margin-top:14px">${I.warn}<span>这张卡由 ${esc(c.workerName)} 负责，你可以查看，但不能代他打勾。</span></div>`}
 
       ${admin ? `<button class="btn ghost small" style="margin-top:8px;width:100%" data-act="edit-card" data-id="${c.id}">${I.edit} 编辑编号 / 师傅 / 报价</button>` : ''}
@@ -704,20 +1442,25 @@
       </section>
 
       <section class="section">
-        <div class="section-head"><h2>工序清单</h2><span class="tiny muted">点一下打勾</span></div>
+        <div class="section-head"><h2>工序清单</h2><span class="tiny muted">可以先打勾，最后统一上传</span></div>
         <div class="card pad" style="padding:4px 16px">
-          ${c.tasks.map((t) => `
+          ${c.tasks.map((t) => {
+            const tphotos = c.photos.filter((p) => p.taskId === t.id);
+            return `
             <div class="task ${t.state === 'done' ? 'done' : ''}">
               <button class="check" data-act="task" data-id="${c.id}" data-task="${t.id}" ${canAct ? '' : 'disabled'} aria-label="完成工序">${I.check}</button>
-              <div style="flex:1">
+              <div class="task-body">
                 <div class="t">${esc(t.title)}</div>
                 <div class="meta">
                   ${t.photoRequired ? '<span class="photo-req">需拍照</span>' : ''}
+                  ${tphotos.length ? `<span class="who">${tphotos.length} 张照片</span>` : '<span class="who" style="color:#a9967e">未拍照</span>'}
                   ${t.doneAt ? `<span class="who">${timeAgo(t.doneAt)}完成</span>` : ''}
                 </div>
+                ${tphotos.length ? `<div class="task-photos">${tphotos.map((p) => `<button class="task-photo" data-act="photo-view" data-url="${esc(p.url)}" data-caption="${esc(p.caption || '')}" data-card="${c.id}" data-photo="${esc(p.id || '')}"><img src="${esc(p.url)}" alt="" loading="lazy"/></button>`).join('')}</div>` : ''}
               </div>
-              <button class="btn ghost small" data-act="photo" data-id="${c.id}" style="flex:none;color:var(--muted)">${I.camera}</button>
-            </div>`).join('')}
+              <button class="btn ghost small" data-act="task-photo" data-id="${c.id}" data-task="${t.id}" style="flex:none;color:var(--muted)">${I.camera}</button>
+            </div>`;
+          }).join('')}
         </div>
       </section>
 
@@ -754,8 +1497,8 @@
       <section class="section">
         <div class="section-head"><h2>现场照片</h2><span class="tiny muted">${c.photos.length} 张</span></div>
         <div class="photo-grid">
-          ${c.photos.map((ph) => `<figure><img src="${esc(ph.url)}" alt="${esc(ph.caption)}" loading="lazy"/><figcaption>${esc(ph.caption)}</figcaption></figure>`).join('')}
-          <button class="photo-add" data-act="photo" data-id="${c.id}">${I.camera}<span>拍照</span></button>
+          ${c.photos.map((ph) => `<figure><button class="photo-open" data-act="photo-view" data-url="${esc(ph.url)}" data-caption="${esc(ph.caption || '')}" data-card="${c.id}" data-photo="${esc(ph.id || '')}"><img src="${esc(ph.url)}" alt="${esc(ph.caption)}" loading="lazy"/></button><figcaption>${ph.taskTitle ? '节点：' + esc(ph.taskTitle) : esc(ph.caption)}</figcaption></figure>`).join('')}
+          <button class="photo-add" data-act="batch-photos" data-id="${c.id}">${I.image}<span>选多张</span></button>
         </div>
         ${window.__STATIC_API__ ? '<p class="tiny muted" style="margin:8px 0 0">※ 照片只保存在这台设备（浏览器 / App 本机）；正式版会上传到服务器。</p>' : ''}
       </section>
@@ -773,6 +1516,196 @@
       <div style="height:20px"></div>
     `;
     shell(content, { title: '工作卡', sub: `${c.code} · ${c.workerName}` });
+  }
+
+  /* ---------------------------------------------------------------- QR point */
+  async function openW21Dashboard() {
+    try {
+      const data = await call('/points/dashboard');
+      const rows = data.rows || [];
+      openSheet(`
+        <h3>W2.1 生产数量</h3>
+        <p class="sheet-sub">按 W2.1 行汇总：计划多少、点位完成多少、还差多少。只算正式点位，不含参考 30 位。</p>
+        <div style="max-height:56vh;overflow:auto">
+          ${rows.map((r) => {
+            const plan = r.planQty || r.totalPoints || 0;
+            const pct = plan ? Math.min(100, Math.round((r.doneQty / plan) * 100)) : 0;
+            return `<div class="card pad" style="margin-bottom:8px;padding:12px 14px">
+              <div class="tiny muted">${esc(r.doc || '')} / 第 ${esc(String(r.rowNo || ''))} 行 · ${esc(r.code || '')}</div>
+              <div style="font-size:13px;font-weight:600;margin:3px 0 6px">${esc(r.desc || '')}</div>
+              <div class="bar-track" style="height:6px"><i style="width:${pct}%;background:var(--green)"></i></div>
+              <div class="between" style="margin-top:5px"><span class="tiny muted">计划 ${plan} ${esc(r.unit || '')}</span><span class="tiny">完成 ${r.doneQty} · 剩余 ${r.remaining}</span></div>
+              <div class="tiny muted" style="margin-top:2px">覆盖点位 ${r.totalPoints} 个 · ${pct}%</div>
+            </div>`;
+          }).join('') || '<div class="empty">还没有 W2.1 数据</div>'}
+        </div>`);
+    } catch (err) {
+      toast(err.message || '读取看板失败');
+    }
+  }
+
+  async function openPointList(cardCode) {
+    try {
+      const data = await call('/points?card=' + encodeURIComponent(cardCode));
+      const list = data.points || [];
+      openSheet(`
+        <h3>QR 点位 · ${esc(cardCode)}</h3>
+        <p class="sheet-sub">${list.length} 个点位／线段；点一个打开扫码页。</p>
+        <div class="card pad" style="padding:2px 16px;max-height:55vh;overflow:auto">
+          ${list.map((p) => `<button class="rowline" data-act="open-point" data-code="${esc(p.code)}">
+            <span class="l">${I.grid}<span>${esc(p.code)} · ${esc(p.label || '')}<br><span class="tiny muted">${p.doneCount}/${p.totalChecks} 检查点</span></span></span>
+            <span class="r" style="white-space:nowrap">${p.complete ? '已完成' : '打开'} ›</span>
+          </button>`).join('')}
+        </div>`);
+    } catch (err) {
+      toast(err.message || '读取点位失败');
+    }
+  }
+
+  function openPointQr(code) {
+    const p = S.point && S.point.code === code ? S.point : null;
+    const url = pointUrl(code);
+    openSheet(`
+      <h3>点位二维码 · ${esc(code)}</h3>
+      <p class="sheet-sub">${esc(p ? (p.label || '') : '')}</p>
+      <div class="qr-preview"><div class="qr-svg">${qrMarkup(url, 260)}</div></div>
+      <div class="tiny muted" style="text-align:center;word-break:break-all;margin-bottom:12px">${esc(url)}</div>
+      <div class="row" style="gap:8px">
+        <button class="btn" style="flex:1" data-act="point-qr-copy" data-code="${esc(code)}">复制链接</button>
+        <button class="btn primary" style="flex:1" data-act="point-qr-download" data-code="${esc(code)}">下载 PNG</button>
+      </div>`);
+  }
+
+  async function renderQrPoint(code) {
+    S.page = 'q';
+    shell(`<div class="empty"><div>正在读取点位…</div></div>`, { title: 'QR 点位', sub: code });
+    try {
+      const data = await call('/points/' + encodeURIComponent(code));
+      S.point = data.point;
+      paintQrPoint();
+    } catch (err) {
+      shell(`<button class="back" data-act="nav" data-page="cards">${I.back} 返回</button><div class="empty">${I.warn}<div>${esc(err.message || '点位读取失败')}</div></div>`, { title: 'QR 点位', sub: code });
+    }
+  }
+
+  function cleanW21Desc(s) {
+    return String(s || '').split('。')[0].replace(/\s+\d+(\.\d+)?\s*(位|平方呎|直呎|单).*$/, '').trim();
+  }
+
+  function paintQrPoint() {
+    const p = S.point;
+    if (!p) return;
+    const card = S.data.cards.find((c) => c.code === p.cardCode);
+    const arrived = (p.arrivals || [])[0];
+    const content = `
+      <button class="back" data-act="open-card" data-id="${card ? card.id : ''}">${I.back} 返回工作卡</button>
+      <div class="detail-head">
+        <div>
+          <div class="code">${esc(p.code)} · ${esc(p.kind === 'segment' ? '线段' : p.kind === 'check' ? '检查点' : '点位')}</div>
+          <h2>${esc(p.label || p.code)}</h2>
+        </div>
+        <span class="pill ${p.complete ? 'green' : ''}" style="margin-top:4px">${p.complete ? '已完成' : p.doneCount + '/' + p.totalChecks}</span>
+      </div>
+
+      <div class="meta-grid">
+        <div class="cell"><span>房间／位置</span><b>${esc(p.room || '')} · ${esc(p.position || '')}</b></div>
+        <div class="cell"><span>所属工作卡</span><b>${esc(p.card || '')}</b></div>
+        <div class="cell"><span>检查点</span><b>${p.doneCount} / ${p.totalChecks}</b></div>
+        <div class="cell"><span>现场照片</span><b>${(p.photos || []).length} 张</b></div>
+      </div>
+
+      <section class="section">
+        <div class="section-head"><h2>到达</h2></div>
+        <div class="card pad" style="display:flex;align-items:center;gap:10px">
+          <span style="flex:1;font-size:12.8px;color:var(--ink-2)">
+            ${arrived ? `已到达 ${p.arrivals.length} 次 · 最近 ${timeAgo(arrived.at)} · ${esc(arrived.by || '')}` : '还没记录到达；到现场后点右边按钮'}
+          </span>
+          <button class="btn small ${arrived ? '' : 'primary'}" data-act="point-arrive" data-code="${esc(p.code)}">${arrived ? '再打卡' : '确认到达'}</button>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head"><h2>W2.1 收费项目</h2><span class="tiny muted">${(p.w21 || []).length} 行</span></div>
+        <div class="card pad" style="padding:4px 16px">
+          ${(p.w21 || []).map((w) => `
+            <div style="padding:10px 0;border-bottom:1px solid var(--line-2)">
+              <div class="tiny muted">${esc(w.doc || '')} / 第 ${esc(String(w.rowNo || ''))} 行 / ${esc(w.code || '')}</div>
+              <div style="font-size:13px;font-weight:600;margin:2px 0">${esc(w.descFull || cleanW21Desc(w.desc))}</div>
+              <div class="tiny muted">${esc(w.qty || '')} ${esc(w.unit || '')} · ${esc(w.date || '')}</div>
+            </div>`).join('')}
+          <div class="tiny muted" style="padding:8px 0">只显示项目与数量，不含价格。</div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head"><h2>点位二维码</h2><span class="tiny muted">补印 / 分享</span></div>
+        <div class="card pad" style="display:flex;gap:14px;align-items:center">
+          <div class="qr-thumb">${qrMarkup(pointUrl(p.code), 120)}</div>
+          <div style="flex:1;min-width:0">
+            <div style="font-size:13px;font-weight:600">${esc(p.code)}</div>
+            <div class="tiny muted" style="margin:3px 0 9px">手机扫这个码直接打开本点位</div>
+            <div class="row" style="gap:8px">
+              <button class="btn small" data-act="point-qr" data-code="${esc(p.code)}">放大</button>
+              <button class="btn small" data-act="point-qr-download" data-code="${esc(p.code)}">存 PNG</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head"><h2>检查点</h2><span class="tiny muted">点一下完成/取消</span></div>
+        <div class="card pad" style="padding:2px 16px">
+          ${(p.checks || []).map((c) => `
+            <button class="rowline" data-act="point-check" data-code="${esc(p.code)}" data-item="${esc(c.name)}" data-done="${c.done ? '1' : '0'}">
+              <span class="l">${c.done ? '<b style="color:var(--green)">✓</b>' : '<span style="color:var(--muted)">○</span>'} <span>${esc(c.name)}</span></span>
+              <span class="r">${c.done ? '已完成' : '待检查'}</span>
+            </button>`).join('')}
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head"><h2>现场照片</h2><span class="tiny muted">${(p.photos || []).length} 张</span></div>
+        <div class="photo-grid">
+          ${(p.photos || []).map((ph) => `<figure><button class="photo-open" data-act="point-photo-view" data-url="${esc(ph.url)}" data-caption="${esc(ph.caption || '')}"><img src="${esc(ph.url)}" alt="" loading="lazy"/></button><figcaption>${esc(ph.caption || '')}</figcaption></figure>`).join('')}
+          <button class="photo-add" data-act="point-upload" data-code="${esc(p.code)}">${I.camera}<span>拍照</span></button>
+        </div>
+      </section>
+      <div style="height:20px"></div>`;
+    shell(content, { title: 'QR 点位', sub: `${p.code} · ${p.card || ''}` });
+  }
+
+  function pointPhotoPicker(code) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.multiple = true;
+    input.style.position = 'fixed';
+    input.style.left = '-9999px';
+    document.body.appendChild(input);
+    input.addEventListener('change', async () => {
+      const files = Array.from(input.files || []);
+      input.remove();
+      if (!files.length) return;
+      let ok = 0;
+      for (let i = 0; i < files.length; i++) {
+        try {
+          toast(`正在上传 ${i + 1}/${files.length}…`);
+          const dataUrl = await compressImage(files[i]);
+          const data = await call('/points/' + encodeURIComponent(code) + '/photo', {
+            method: 'POST',
+            body: { dataUrl, caption: S.point ? S.point.label : '' },
+          });
+          S.point = data.point;
+          ok++;
+        } catch (err) {
+          console.error(err);
+        }
+      }
+      await loadState();
+      paintQrPoint();
+      toast(`已上传 ${ok}/${files.length} 张`);
+    });
+    input.click();
   }
 
   function priceBlock(c) {
@@ -1060,6 +1993,21 @@
       </section>
 
       <section class="section">
+        <div class="section-head"><h2>App 二维码</h2><span class="tiny muted">手机扫一扫打开</span></div>
+        <div class="card pad qr-card">
+          <div class="qr-svg">${qrMarkup(appBaseUrl(), 200)}</div>
+          <div style="text-align:center">
+            <div style="font-size:13.5px;font-weight:650">室内设计 · 工程计划</div>
+            <div class="tiny muted" style="margin-top:3px;word-break:break-all">${esc(appBaseUrl())}</div>
+          </div>
+          <div class="row" style="gap:8px;width:100%">
+            <button class="btn small" style="flex:1" data-act="qr-copy-app">${I.doc} 复制链接</button>
+            <button class="btn small" style="flex:1" data-act="qr-download-app">${I.qr} 下载二维码</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
         <div class="section-head"><h2>权限对照</h2></div>
         <div class="card pad">
           <table class="perm">
@@ -1077,14 +2025,28 @@
         </div>
       </section>
 
+      ${Array.isArray(S.data.projects) ? `
+      <section class="section">
+        <div class="section-head"><h2>项目</h2><span class="tiny muted">${S.data.projects.length} 个</span></div>
+        <div class="card pad" style="padding:6px 16px">
+          <button class="rowline" data-act="projects"><span class="l">${I.grid}<span>项目管理 / 切换</span></span><span class="r">${esc(S.data.project.shortName)} ›</span></button>
+        </div>
+      </section>` : ''}
+
       <section class="section">
         <div class="section-head"><h2>App</h2></div>
         <div class="card pad" style="padding:6px 16px">
-          <a class="rowline" data-lang-switch href="${langHref()}"><span class="l">${I.grid}<span>语言</span></span><span class="r">${isHant() ? '简体' : '繁體'} ›</span></a>
+          ${isLan() ? '' : `<a class="rowline" data-lang-switch href="${langHref()}"><span class="l">${I.grid}<span>语言</span></span><span class="r">${isHant() ? '简体' : '繁體'} ›</span></a>`}
           <button class="rowline" data-act="install" style="background:none"><span class="l">${I.install}<span>安装到手机桌面</span></span><span class="r">PWA ›</span></button>
+          ${isLan() ? `
+          <a class="rowline" href="/apk/interior-design-v0.5-lan.apk"><span class="l">${I.install}<span>下载 LAN 测试 APK</span></span><span class="r">v0.5 ›</span></a>
+          <a class="rowline" href="#/q/P-001"><span class="l">${I.grid}<span>QR 点位（P-001 示例）</span></span><span class="r">打开 ›</span></a>
+          <button class="rowline" data-act="w21-dashboard"><span class="l">${I.money}<span>W2.1 生产数量</span></span><span class="r">看板 ›</span></button>` : ''}
+          <a class="rowline" href="${assetPath('qr/labels-111-a4.pdf')}" target="_blank"><span class="l">${I.doc}<span>下载 QR 标签（111 张）</span></span><span class="r">PDF ›</span></a>
+          <a class="rowline" href="${assetPath('qr/points-v2.csv')}" download="点位表v2_骏景园19E.csv"><span class="l">${I.doc}<span>点位表 v2（95+30）</span></span><span class="r">CSV ›</span></a>
           ${window.__STATIC_API__ ? `<a class="rowline" href="./interior-design-v0.3.apk" download><span class="l">${I.install}<span>下载安卓 APK</span></span><span class="r">v0.3 · 46 KB</span></a>` : ''}
           <button class="rowline" data-act="compose-invite"><span class="l">${I.wa}<span>邀请客户接收通知</span></span><span class="r">WhatsApp ›</span></button>
-          <div class="rowline"><span class="l">${I.doc}<span>版本</span></span><span class="r">v0.3 · 示范数据</span></div>
+          <div class="rowline"><span class="l">${I.doc}<span>版本</span></span><span class="r">${isLan() ? 'v0.5 · LAN 测试' : 'v0.3 · 示范数据'}</span></div>
         </div>
       </section>
 
@@ -1201,6 +2163,103 @@
         location.hash = '#/card/' + el.dataset.id;
         return;
       }
+      if (act === 'open-card') {
+        if (el.dataset.id) location.hash = '#/card/' + el.dataset.id;
+        else location.hash = '#/cards';
+        return;
+      }
+      if (act === 'point-list') {
+        openPointList(el.dataset.code);
+        return;
+      }
+      if (act === 'point-qr') {
+        openPointQr(el.dataset.code);
+        return;
+      }
+      if (act === 'point-qr-copy') {
+        copyText(pointUrl(el.dataset.code));
+        return;
+      }
+      if (act === 'point-qr-download') {
+        downloadQr(pointUrl(el.dataset.code), '点位_' + el.dataset.code + '.png');
+        return;
+      }
+      if (act === 'scan-start') {
+        startScanCamera();
+        return;
+      }
+      if (act === 'scan-stop') {
+        stopScanCamera();
+        toast('相机已关闭');
+        return;
+      }
+      if (act === 'scan-photo') {
+        scanFromPhoto();
+        return;
+      }
+      if (act === 'scan-open') {
+        const input = $('#scan-input') || $('#scan-fail-input');
+        const value = input ? input.value.trim() : '';
+        if (!value) return toast('先输入编码，例如 P-001');
+        await handleScan(value);
+        return;
+      }
+      if (act === 'scan-recent') {
+        closeSheet();
+        location.hash = el.dataset.hash;
+        return;
+      }
+      if (act === 'qr-copy-app') {
+        copyText(appBaseUrl());
+        return;
+      }
+      if (act === 'qr-download-app') {
+        downloadQr(appBaseUrl(), '室内设计App二维码.png');
+        return;
+      }
+      if (act === 'w21-dashboard') {
+        openW21Dashboard();
+        return;
+      }
+      if (act === 'open-point') {
+        closeSheet();
+        location.hash = '#/q/' + el.dataset.code;
+        return;
+      }
+      if (act === 'point-check') {
+        try {
+          const data = await call('/points/' + encodeURIComponent(el.dataset.code) + '/check', {
+            method: 'POST',
+            body: { item: el.dataset.item, done: el.dataset.done !== '1' },
+          });
+          S.point = data.point;
+          await loadState();
+          paintQrPoint();
+        } catch (err) {
+          toast(err.message || '操作失败');
+        }
+        return;
+      }
+      if (act === 'point-arrive') {
+        try {
+          const data = await call('/points/' + encodeURIComponent(el.dataset.code) + '/arrive', { method: 'POST' });
+          S.point = data.point;
+          await loadState();
+          paintQrPoint();
+          toast('已记录到达');
+        } catch (err) {
+          toast(err.message || '操作失败');
+        }
+        return;
+      }
+      if (act === 'point-upload') {
+        pointPhotoPicker(el.dataset.code);
+        return;
+      }
+      if (act === 'point-photo-view') {
+        openPhotoViewer(el.dataset.url, el.dataset.caption, '', '');
+        return;
+      }
       if (act === 'filter') {
         S.filter = el.dataset.key;
         return renderCards();
@@ -1210,23 +2269,117 @@
         return renderSchedule();
       }
       if (act === 'task') {
-        const data = await call(`/cards/${el.dataset.id}/tasks/${el.dataset.task}`, { method: 'POST' });
-        replaceCard(data.card);
-        render();
+        try {
+          await call(`/cards/${el.dataset.id}/tasks/${el.dataset.task}`, { method: 'POST' });
+          await loadState();
+          render();
+        } catch (err) {
+          toast(err.message || '操作失败');
+        }
         return;
       }
       if (act === 'status') {
         const id = el.dataset.id;
         const status = el.dataset.status;
         if (status === '已完成' && !confirm('确认完工？所有工序会标记完成，并生成一条客户完工通知。')) return;
-        const data = await call(`/cards/${id}/status`, { method: 'POST', body: { status } });
-        replaceCard(data.card);
-        toast(status === '已完成' ? '已提交完工，客户通知已排队' : '已开工');
-        render();
+        if (status === '已完成') {
+          const card = S.data.cards.find((c) => c.id === id);
+          const missing = card ? card.tasks.filter((t) => !card.photos.some((p) => p.taskId === t.id)) : [];
+          if (missing.length) {
+            toast(`还有 ${missing.length} 个节点没照片，先统一上传`);
+            openBatchPhotos(id);
+            return;
+          }
+        }
+        try {
+          await call(`/cards/${id}/status`, { method: 'POST', body: { status } });
+          await loadState();
+          toast(status === '已完成' ? '已提交完工，客户通知已排队' : '已开工');
+          render();
+        } catch (err) {
+          toast(err.message || '操作失败');
+        }
         return;
       }
       if (act === 'photo') {
         pickPhoto(el.dataset.id);
+        return;
+      }
+      if (act === 'photo-view') {
+        openPhotoViewer(el.dataset.url, el.dataset.caption, el.dataset.card, el.dataset.photo);
+        return;
+      }
+      if (act === 'close-viewer') {
+        const v = document.getElementById('photo-viewer');
+        if (v) v.remove();
+        return;
+      }
+      if (act === 'reassign-photo') {
+        const v = document.getElementById('photo-viewer');
+        if (v) v.remove();
+        openReassignPhoto(el.dataset.card, el.dataset.photo);
+        return;
+      }
+      if (act === 'move-photo') {
+        const v = document.getElementById('photo-viewer');
+        if (v) v.remove();
+        openMovePhoto(el.dataset.card, el.dataset.photo);
+        return;
+      }
+      if (act === 'delete-photo') {
+        if (!confirm('确认删除这张照片？删除后不能恢复。')) return;
+        try {
+          await call(`/cards/${el.dataset.card}/photos/${el.dataset.photo}`, { method: 'DELETE' });
+          const v = document.getElementById('photo-viewer');
+          if (v) v.remove();
+          await loadState();
+          render();
+          toast('照片已删除');
+        } catch (err) {
+          toast(err.message || '删除失败');
+        }
+        return;
+      }
+      if (act === 'task-picker') {
+        openTaskPicker(el.dataset.id);
+        return;
+      }
+      if (act === 'task-photo') {
+        closeSheet();
+        pickTaskPhotos(el.dataset.id, el.dataset.task);
+        return;
+      }
+      if (act === 'save-photo-task') {
+        const taskId = $('#reassign-task').value;
+        if (!taskId) return toast('请选择节点');
+        await call(`/cards/${el.dataset.card}/photos/${el.dataset.photo}`, { method: 'PATCH', body: { taskId } });
+        await loadState();
+        closeSheet();
+        render();
+        toast('已重新分配节点');
+        return;
+      }
+      if (act === 'save-move-photo') {
+        const targetCardId = $('#move-card').value;
+        const taskId = $('#move-task').value;
+        if (!targetCardId || !taskId) return toast('请选择目标卡和节点');
+        await call(`/cards/${el.dataset.card}/photos/${el.dataset.photo}`, { method: 'PATCH', body: { targetCardId, taskId } });
+        await loadState();
+        closeSheet();
+        render();
+        toast('照片已移到另一张工作卡');
+        return;
+      }
+      if (act === 'batch-photos') {
+        openBatchPhotos(el.dataset.id || null, true);
+        return;
+      }
+      if (act === 'unlock-card') {
+        if (!confirm('确认临时解锁这张卡？解锁后可施工、上传照片。')) return;
+        const data = await call('/cards/' + el.dataset.id, { method: 'PATCH', body: { forceUnlocked: true } });
+        replaceCard(data.card);
+        toast('已解锁这张卡');
+        render();
         return;
       }
       if (act === 'msg') return openMessage(el.dataset.id);
@@ -1267,6 +2420,62 @@
         S.msgTab = 'pending';
         toast('已加入发送队列');
         render();
+        return;
+      }
+      if (act === 'projects') return openProjects();
+      if (act === 'new-project') { closeSheet(); return openProjectForm('new'); }
+      if (act === 'edit-project') { closeSheet(); return openProjectForm('edit'); }
+      if (act === 'switch-project') {
+        await call('/projects/' + el.dataset.id + '/activate', { method: 'POST' });
+        await loadState();
+        closeSheet();
+        render();
+        toast('已切换项目');
+        return;
+      }
+      if (act === 'restart-project') {
+        if (!confirm('确认重启当前项目？会清空所有工作卡的进度、照片、单据和记录，保留项目资料与日期。')) return;
+        await call('/projects/' + S.data.activeProjectId + '/restart', { method: 'POST' });
+        await loadState();
+        closeSheet();
+        render();
+        toast('项目已重启，进度已清零');
+        return;
+      }
+      if (act === 'delete-project') {
+        if (!confirm('确认删除当前项目？项目资料、工作卡、照片、记录都会删除，不能恢复。')) return;
+        try {
+          await call('/projects/' + S.data.activeProjectId, { method: 'DELETE' });
+          await loadState();
+          closeSheet();
+          render();
+          toast('已删除，并切换到其他项目');
+        } catch (err) {
+          toast(err.message || '删除失败');
+        }
+        return;
+      }
+      if (act === 'save-project') {
+        const body = {
+          name: $('#pj-name').value.trim(),
+          shortName: $('#pj-short').value.trim(),
+          address: $('#pj-address').value.trim(),
+          clientName: $('#pj-client').value.trim(),
+          clientWhatsApp: $('#pj-wa').value.trim(),
+          startDate: $('#pj-start').value,
+          targetDate: $('#pj-target').value,
+          area: $('#pj-area').value.trim(),
+          contractAmount: Number($('#pj-amount').value) || 0,
+        };
+        if (!body.name) return toast('请输入项目名称');
+        if (!body.startDate || !body.targetDate || body.targetDate < body.startDate) return toast('日期不对：完工不能早于开工');
+        const id = el.dataset.id;
+        if (id) await call('/projects/' + id, { method: 'PATCH', body });
+        else await call('/projects', { method: 'POST', body });
+        await loadState();
+        closeSheet();
+        render();
+        toast(id ? '项目资料已保存' : '已新建并切换');
         return;
       }
       if (act === 'edit-card') return openEditCard(el.dataset.id);
@@ -1330,6 +2539,14 @@
     if (e.target.id === 'worker-select') S.loginWorker = e.target.value;
   });
 
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    if (e.target.id !== 'scan-input' && e.target.id !== 'scan-fail-input') return;
+    e.preventDefault();
+    const value = e.target.value.trim();
+    if (value) handleScan(value);
+  });
+
   document.addEventListener('input', (e) => {
     if (e.target.id === 'card-search') {
       S.q = e.target.value;
@@ -1375,9 +2592,12 @@
     if (!S.token || !S.data) return renderLogin();
     const { page, arg } = parseHash();
     S.page = page;
+    if (page !== 'scan') stopScanCamera();
     if (page === 'home') renderHome();
     else if (page === 'cards') renderCards();
     else if (page === 'card' && arg) renderCard(arg);
+    else if (page === 'q' && arg) renderQrPoint(arg);
+    else if (page === 'scan') renderScan();
     else if (page === 'schedule') renderSchedule();
     else if (page === 'messages') renderMessages();
     else if (page === 'me') renderMe();
@@ -1398,7 +2618,7 @@
       S.installPrompt = e;
     });
 
-    if (as && pin && !S.token) {
+    if (as && pin) {
       try {
         await login(as === 'admin' ? 'admin' : 'worker', pin, params.get('wid') || 'W-01');
         history.replaceState(null, '', location.pathname + location.hash);

@@ -1,9 +1,11 @@
-﻿const CACHE = 'interior-app-v4';
+const CACHE = 'interior-app-v5';
 const SHELL = [
   './',
   './index.html',
   './styles.css',
   './app.js',
+  './vendor/qrcode.js',
+  './vendor/jsQR.js',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png',
