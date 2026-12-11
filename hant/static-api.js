@@ -1,4 +1,4 @@
-﻿/*
+/*
  * 靜態版 API：在 GitHub Pages 這類純靜態環境裡，用與 Node 服務端相同的 REST 路徑模擬後端。
  * 目的：前端代碼與接口完全不用改，WhatsApp 仍然是隊列 + 模擬發送，隨時可以換回真服務。
  *
@@ -32,7 +32,7 @@
   }
 
   function saveDb() {
-    try { localStorage.setItem(DB_KEY, JSON.stringify(db)); } catch (e) { /* quota */ }
+    try { localStorage.setItem(DB_KEY, JSON.stringify(db)); return true; } catch (e) { return false; }
   }
 
   function loadSessions() {
@@ -269,15 +269,27 @@
       if (!card) return fail(404, '工作卡不存在');
       if (user.role === 'worker' && card.workerId !== user.workerId && !user.isManager) return fail(403, '這張卡不是你的工作卡');
       const pool = ['./media/site-1.jpg', './media/site-2.jpg', './media/site-3.jpg'];
+      const dataUrl = typeof body.dataUrl === 'string' && body.dataUrl.indexOf('data:image/') === 0 ? body.dataUrl : '';
+      if (dataUrl) {
+        const mine = card.photos.filter((p) => !p.demo);
+        if (mine.length >= 6) {
+          const oldest = mine[mine.length - 1];
+          card.photos = card.photos.filter((p) => p !== oldest);
+        }
+      }
       const photo = {
-        url: pool[card.photos.length % pool.length],
-        caption: trim(body.caption) || '現場照片',
-        at: new Date().toISOString(), by: user.name, demo: true,
+        url: dataUrl || pool[card.photos.length % pool.length],
+        caption: trim(body.caption) || (dataUrl ? '現場拍照' : '現場照片'),
+        at: new Date().toISOString(), by: user.name, demo: !dataUrl,
       };
       card.photos.unshift(photo);
-      card.log.unshift({ at: new Date().toISOString(), type: 'photo', text: `上傳現場照片：${photo.caption}`, by: user.name });
+      card.log.unshift({ at: new Date().toISOString(), type: 'photo', text: `${dataUrl ? '拍照' : '上傳'}現場照片：${photo.caption}`, by: user.name });
       card.updatedAt = new Date().toISOString();
-      saveDb();
+      if (!saveDb()) {
+        card.photos.shift();
+        card.log.shift();
+        return fail(507, '這臺設備的存儲空間已滿，請先重置演示數據，或刪掉舊照片');
+      }
       return ok({ card: cardDTO(card, user), photo });
     }
 

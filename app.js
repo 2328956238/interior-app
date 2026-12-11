@@ -376,6 +376,59 @@
     shell(content, { title: greeting(), sub: `${S.user.title} · ${p.name}` });
   }
 
+  function compressImage(file, max, quality) {
+    max = max || 1280;
+    quality = quality || 0.72;
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const scale = Math.min(1, max / Math.max(img.width, img.height));
+          const w = Math.round(img.width * scale);
+          const h = Math.round(img.height * scale);
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+          URL.revokeObjectURL(url);
+          resolve(canvas.toDataURL('image/jpeg', quality));
+        } catch (e) {
+          URL.revokeObjectURL(url);
+          reject(e);
+        }
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('图片读取失败')); };
+      img.src = url;
+    });
+  }
+
+  function pickPhoto(cardId) {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.setAttribute('capture', 'environment');
+    input.style.position = 'fixed';
+    input.style.left = '-9999px';
+    document.body.appendChild(input);
+    input.addEventListener('change', async () => {
+      const file = input.files && input.files[0];
+      input.remove();
+      if (!file) return;
+      try {
+        toast('正在压缩照片…');
+        const dataUrl = await compressImage(file);
+        const data = await call('/cards/' + cardId + '/photos', { method: 'POST', body: { caption: '现场拍照', dataUrl } });
+        replaceCard(data.card);
+        render();
+        toast('照片已保存到本机');
+      } catch (err) {
+        console.error(err);
+        toast(err.message || '照片上传失败');
+      }
+    });
+    input.click();
+  }
   function greeting() {
     const h = new Date().getHours();
     if (h < 6) return '夜深了';
@@ -595,7 +648,7 @@
           ${c.photos.map((ph) => `<figure><img src="${esc(ph.url)}" alt="${esc(ph.caption)}" loading="lazy"/><figcaption>${esc(ph.caption)}</figcaption></figure>`).join('')}
           <button class="photo-add" data-act="photo" data-id="${c.id}">${I.camera}<span>拍照</span></button>
         </div>
-        ${c.photos.some((p) => p.demo) ? '<p class="tiny muted" style="margin:8px 0 0">※ 第一版为示范照片，正式版接手机相机上传。</p>' : ''}
+        ${window.__STATIC_API__ ? '<p class="tiny muted" style="margin:8px 0 0">※ 照片只保存在这台设备（浏览器 / App 本机）；正式版会上传到服务器。</p>' : ''}
       </section>
 
       <section class="section">
@@ -870,15 +923,15 @@
         <div class="card pad" style="padding:6px 16px">
           <a class="rowline" data-lang-switch href="${langHref()}"><span class="l">${I.grid}<span>语言</span></span><span class="r">${isHant() ? '简体' : '繁體'} ›</span></a>
           <button class="rowline" data-act="install" style="background:none"><span class="l">${I.install}<span>安装到手机桌面</span></span><span class="r">PWA ›</span></button>
-          ${window.__STATIC_API__ ? `<a class="rowline" href="./interior-design-v0.1.apk" download><span class="l">${I.install}<span>下载安卓 APK</span></span><span class="r">v0.1 · 42 KB</span></a>` : ''}
+          ${window.__STATIC_API__ ? `<a class="rowline" href="./interior-design-v0.2.apk" download><span class="l">${I.install}<span>下载安卓 APK</span></span><span class="r">v0.2 · 44 KB</span></a>` : ''}
           <button class="rowline" data-act="compose-invite"><span class="l">${I.wa}<span>邀请客户接收通知</span></span><span class="r">WhatsApp ›</span></button>
-          <div class="rowline"><span class="l">${I.doc}<span>版本</span></span><span class="r">v0.1 · 示范数据</span></div>
+          <div class="rowline"><span class="l">${I.doc}<span>版本</span></span><span class="r">v0.2 · 示范数据</span></div>
         </div>
       </section>
 
       <section class="section">
         <div class="note-box">
-          这一版是功能样机：26 张工作卡、7 个阶段、报价与权限、WhatsApp 队列都已跑通；图片与发送为示范；安卓 APK 已提供，接入真实 WhatsApp Gateway 在下一步。
+          这一版是功能样机：26 张工作卡、7 个阶段、报价与权限、WhatsApp 队列都已跑通；WhatsApp 发送为示范；照片已可拍照，保存在本机；安卓 APK 已提供。
           ${window.__STATIC_API__ ? '<br/><br/><b>GitHub Pages 静态演示版：</b>数据存在这台设备的浏览器里，价格由前端接口层按角色过滤，仅用于演示；正式版由 Node 服务端脱敏。' : ''}
         </div>
       </section>
@@ -1010,10 +1063,7 @@
         return;
       }
       if (act === 'photo') {
-        const data = await call(`/cards/${el.dataset.id}/photos`, { method: 'POST', body: { caption: '现场施工照片' } });
-        replaceCard(data.card);
-        toast('照片已上传（示范）');
-        render();
+        pickPhoto(el.dataset.id);
         return;
       }
       if (act === 'msg') return openMessage(el.dataset.id);
@@ -1079,7 +1129,7 @@
           S.installPrompt = null;
         } else {
           openSheet(`<h3>安装到手机</h3><p class="sheet-sub">安卓 Chrome 菜单 →「添加到主屏幕」即可像 App 一样打开；iPhone 用 Safari 分享 →「添加到主屏幕」。</p>
-            <div class="note-box">已经提供 APK：在「我的 → 下载安卓 APK」下载 <b>interior-design-v0.1.apk</b>，手机允许「安装未知应用」后安装即可。APK 只是一个 42 KB 的 WebView 壳，页面仍从 GitHub 加载，更新不用重装。</div>
+            <div class="note-box">已经提供 APK：在「我的 → 下载安卓 APK」下载 <b>interior-design-v0.2.apk</b>，手机允许「安装未知应用」后安装即可。APK 只是一个 42 KB 的 WebView 壳，页面仍从 GitHub 加载，更新不用重装。</div>
             <button class="btn" style="width:100%;margin-top:12px" data-act="close-sheet">知道了</button>`);
         }
         return;
