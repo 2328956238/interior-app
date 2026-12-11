@@ -1,6 +1,7 @@
-# 室内设计 App · GitHub Pages 静态版
+﻿# 室内设计 App · GitHub Pages 静态版
 
-在线使用：<https://2328956238.github.io/interior-app/>
+在线使用（简体）：<https://2328956238.github.io/interior-app/>
+繁體版：<https://2328956238.github.io/interior-app/hant/>
 
 安卓 APK：<https://2328956238.github.io/interior-app/interior-design-v0.1.apk>（42 KB WebView 壳，页面仍从本站加载）
 

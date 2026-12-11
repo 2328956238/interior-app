@@ -1,4 +1,4 @@
-/*
+﻿/*
  * 静态版 API：在 GitHub Pages 这类纯静态环境里，用与 Node 服务端相同的 REST 路径模拟后端。
  * 目的：前端代码与接口完全不用改，WhatsApp 仍然是队列 + 模拟发送，随时可以换回真服务。
  *
@@ -12,8 +12,9 @@
   const nativeFetch = window.fetch.bind(window);
   const SEED = window.__APP_DATA__;
   const PIN = { admin: '8888', worker: '6666' };
-  const DB_KEY = 'idapp_static_db_v1';
-  const SESSION_KEY = 'idapp_static_sessions_v1';
+  const LANG_TAG = location.pathname.indexOf('/hant/') !== -1 ? 'hant' : 'simp';
+  const DB_KEY = 'idapp_static_db_v1_' + LANG_TAG;
+  const SESSION_KEY = 'idapp_static_sessions_v1_' + LANG_TAG;
   const clone = (v) => JSON.parse(JSON.stringify(v));
 
   let db = loadDb();

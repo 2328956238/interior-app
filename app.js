@@ -1,4 +1,4 @@
-﻿/* 室内设计 App · 前端 */
+/* 室内设计 App · 前端 */
 (() => {
   'use strict';
 
@@ -8,8 +8,12 @@
   const sheetRoot = $('#sheet-root');
   const toastEl = $('#toast');
 
+  const safeGet = (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+  const safeSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* storage blocked */ } };
+  const safeDel = (k) => { try { localStorage.removeItem(k); } catch (e) { /* storage blocked */ } };
+
   const S = {
-    token: localStorage.getItem('idapp_token') || '',
+    token: safeGet('idapp_token') || '',
     user: null,
     data: null,
     page: 'home',
@@ -75,6 +79,33 @@
   };
   const daysLeft = (s) => Math.ceil((Date.parse(s) - Date.parse(today())) / 86400000);
 
+  const isHant = () => location.pathname.indexOf('/hant/') !== -1;
+  const langHref = () => (isHant() ? '../' : './hant/') + (location.hash || '');
+
+  function updatePinUI() {
+    $$('.pin-dots span').forEach((el, i) => el.classList.toggle('on', S.pin.length > i));
+    const btn = $('[data-act="do-login"]');
+    if (btn) {
+      btn.disabled = S.pin.length !== 4;
+      btn.textContent = '进入 App';
+    }
+    const err = $('.pin-error');
+    if (err) err.textContent = S.pinError;
+  }
+
+  function fatal(msg) {
+    if (!msg) return;
+    let el = document.getElementById('fatal');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'fatal';
+      document.body.appendChild(el);
+    }
+    el.textContent = '脚本错误：' + msg + '（截图发我即可定位）';
+  }
+  window.addEventListener('error', (e) => fatal(e.message));
+  window.addEventListener('unhandledrejection', (e) => fatal(e.reason && e.reason.message ? e.reason.message : String(e.reason)));
+
   function toast(msg) {
     toastEl.textContent = msg;
     toastEl.classList.add('show');
@@ -106,7 +137,7 @@
     const data = await call('/login', { method: 'POST', body: { role, pin, workerId } });
     S.token = data.token;
     S.user = data.user;
-    localStorage.setItem('idapp_token', data.token);
+    safeSet('idapp_token', data.token);
     await loadState();
   }
 
@@ -120,7 +151,7 @@
     S.token = '';
     S.user = null;
     S.data = null;
-    localStorage.removeItem('idapp_token');
+    safeDel('idapp_token');
     if (!silent) toast('已退出登录');
     location.hash = '';
     render();
@@ -144,6 +175,7 @@
     app.style.paddingBottom = '0';
     app.innerHTML = `
       <div class="login">
+        <a class="lang-link" href="${langHref()}">${isHant() ? '简体' : '繁體'}</a>
         <div class="brand">
           <div class="brand-mark">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -836,6 +868,7 @@
       <section class="section">
         <div class="section-head"><h2>App</h2></div>
         <div class="card pad" style="padding:6px 16px">
+          <a class="rowline" href="${langHref()}"><span class="l">${I.grid}<span>语言</span></span><span class="r">${isHant() ? '简体' : '繁體'} ›</span></a>
           <button class="rowline" data-act="install" style="background:none"><span class="l">${I.install}<span>安装到手机桌面</span></span><span class="r">PWA ›</span></button>
           ${window.__STATIC_API__ ? `<a class="rowline" href="./interior-design-v0.1.apk" download><span class="l">${I.install}<span>下载安卓 APK</span></span><span class="r">v0.1 · 42 KB</span></a>` : ''}
           <button class="rowline" data-act="compose-invite"><span class="l">${I.wa}<span>邀请客户接收通知</span></span><span class="r">WhatsApp ›</span></button>
@@ -924,7 +957,8 @@
         S.loginRole = el.dataset.role;
         S.pin = '';
         S.pinError = '';
-        return renderLogin();
+        renderLogin();
+        return;
       }
       if (act === 'pin') {
         const k = el.dataset.k;
@@ -932,7 +966,8 @@
         else if (k === 'del') S.pin = S.pin.slice(0, -1);
         else if (S.pin.length < 4) S.pin += k;
         S.pinError = '';
-        return renderLogin();
+        updatePinUI();
+        return;
       }
       if (act === 'do-login') {
         if (S.pin.length !== 4) return;
@@ -946,7 +981,7 @@
         } catch (err) {
           S.pinError = err.message;
           S.pin = '';
-          renderLogin();
+          updatePinUI();
         }
         return;
       }

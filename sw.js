@@ -1,4 +1,4 @@
-const CACHE = 'interior-app-v3';
+﻿const CACHE = 'interior-app-v4';
 const SHELL = [
   './',
   './index.html',
