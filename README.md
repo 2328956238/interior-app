@@ -1,8 +1,10 @@
-﻿# 室内设计 App · GitHub Pages 静态版
+# 室内设计 App · GitHub Pages 静态版
 
 在线使用：<https://2328956238.github.io/interior-app/>
 
-手机安装：安卓 Chrome 打开上面的网址 → 菜单 →「安装应用 / 添加到主屏幕」，即可全屏运行。
+安卓 APK：<https://2328956238.github.io/interior-app/interior-design-v0.1.apk>（42 KB WebView 壳，页面仍从本站加载）
+
+手机安装：安卓 Chrome 打开上面的网址 → 菜单 →「安装应用 / 添加到主屏幕」；或下载 APK 安装（允许安装未知应用）。
 
 ## 登录
 
