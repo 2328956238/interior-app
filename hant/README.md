@@ -3,7 +3,7 @@
 在線使用（簡體）：<https://2328956238.github.io/interior-app/>
 繁體版：<https://2328956238.github.io/interior-app/hant/>
 
-安卓 APK：<https://2328956238.github.io/interior-app/interior-design-v0.2.apk>（45 KB WebView 殼，頁面仍從本站加載；v0.2 支持拍照/相冊）
+安卓 APK：<https://2328956238.github.io/interior-app/interior-design-v0.3.apk>（46 KB WebView 殼，頁面仍從本站加載；v0.3 支持拍照/相冊）
 
 手機安裝：安卓 Chrome 打開上面的網址 → 菜單 →「安裝應用 / 添加到主屏幕」；或下載 APK 安裝（允許安裝未知應用）。
 

@@ -1,4 +1,4 @@
-/* 室内设计 App · 前端 */
+﻿/* 室内设计 App · 前端 */
 (() => {
   'use strict';
 
@@ -1082,9 +1082,9 @@
         <div class="card pad" style="padding:6px 16px">
           <a class="rowline" data-lang-switch href="${langHref()}"><span class="l">${I.grid}<span>语言</span></span><span class="r">${isHant() ? '简体' : '繁體'} ›</span></a>
           <button class="rowline" data-act="install" style="background:none"><span class="l">${I.install}<span>安装到手机桌面</span></span><span class="r">PWA ›</span></button>
-          ${window.__STATIC_API__ ? `<a class="rowline" href="./interior-design-v0.2.apk" download><span class="l">${I.install}<span>下载安卓 APK</span></span><span class="r">v0.2 · 45 KB</span></a>` : ''}
+          ${window.__STATIC_API__ ? `<a class="rowline" href="./interior-design-v0.3.apk" download><span class="l">${I.install}<span>下载安卓 APK</span></span><span class="r">v0.3 · 46 KB</span></a>` : ''}
           <button class="rowline" data-act="compose-invite"><span class="l">${I.wa}<span>邀请客户接收通知</span></span><span class="r">WhatsApp ›</span></button>
-          <div class="rowline"><span class="l">${I.doc}<span>版本</span></span><span class="r">v0.2 · 示范数据</span></div>
+          <div class="rowline"><span class="l">${I.doc}<span>版本</span></span><span class="r">v0.3 · 示范数据</span></div>
         </div>
       </section>
 
@@ -1296,7 +1296,7 @@
           S.installPrompt = null;
         } else {
           openSheet(`<h3>安装到手机</h3><p class="sheet-sub">安卓 Chrome 菜单 →「添加到主屏幕」即可像 App 一样打开；iPhone 用 Safari 分享 →「添加到主屏幕」。</p>
-            <div class="note-box">已经提供 APK：在「我的 → 下载安卓 APK」下载 <b>interior-design-v0.2.apk</b>，手机允许「安装未知应用」后安装即可。APK 是一个约 45 KB 的 WebView 壳，页面仍从 GitHub 加载，更新不用重装；v0.2 已支持拍照/相册选择。</div>
+            <div class="note-box">已经提供 APK：在「我的 → 下载安卓 APK」下载 <b>interior-design-v0.3.apk</b>，手机允许「安装未知应用」后安装即可。APK 是一个约 45 KB 的 WebView 壳，页面仍从 GitHub 加载，更新不用重装；v0.2 已支持拍照/相册选择。</div>
             <button class="btn" style="width:100%;margin-top:12px" data-act="close-sheet">知道了</button>`);
         }
         return;
