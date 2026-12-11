@@ -651,3 +651,4 @@ img { display: block; max-width: 100%; }
 .sched-row .c3 { font-size: 10px; color: var(--muted); }
 .sched-row .c5 { font-size: 10.5px; }
 .sched-row .c5 em { font-style: normal; color: var(--red); font-weight: 600; }
+.sched-row .c2 i { display: block; font-style: normal; color: var(--muted); font-size: 9px; margin-top: 1px; }

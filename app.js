@@ -880,7 +880,7 @@
           ${groups[st].map((c) => `
             <button class="sched-row" data-act="card" data-id="${c.id}">
               <span class="c1"><b>${esc(c.code)} · ${esc(c.category)}</b><i>${esc(c.workerName)}</i></span>
-              <span class="c2 mono">${d2(c.startDate)}–${d2(c.dueDate)}</span>
+              <span class="c2 mono">${d2(c.startDate)}–${d2(c.dueDate)}${c.actualStart ? `<i>实 ${d2(c.actualStart)}${c.actualEnd ? "–" + d2(c.actualEnd) : ""}</i>` : ""}</span>
               <span class="c3">${days(c)} 天</span>
               <span class="c4"><span class="pill ${STATUS_CLASS[c.status] || ''}" style="height:20px;font-size:9.5px">${c.status}</span></span>
               <span class="c5">${c.docs.length ? c.docs.length + ' 份' : '<em>缺</em>'}</span>
