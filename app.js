@@ -175,7 +175,7 @@
     app.style.paddingBottom = '0';
     app.innerHTML = `
       <div class="login">
-        <a class="lang-link" href="${langHref()}">${isHant() ? '简体' : '繁體'}</a>
+        <a class="lang-link" data-lang-switch href="${langHref()}">${isHant() ? '简体' : '繁體'}</a>
         <div class="brand">
           <div class="brand-mark">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -868,7 +868,7 @@
       <section class="section">
         <div class="section-head"><h2>App</h2></div>
         <div class="card pad" style="padding:6px 16px">
-          <a class="rowline" href="${langHref()}"><span class="l">${I.grid}<span>语言</span></span><span class="r">${isHant() ? '简体' : '繁體'} ›</span></a>
+          <a class="rowline" data-lang-switch href="${langHref()}"><span class="l">${I.grid}<span>语言</span></span><span class="r">${isHant() ? '简体' : '繁體'} ›</span></a>
           <button class="rowline" data-act="install" style="background:none"><span class="l">${I.install}<span>安装到手机桌面</span></span><span class="r">PWA ›</span></button>
           ${window.__STATIC_API__ ? `<a class="rowline" href="./interior-design-v0.1.apk" download><span class="l">${I.install}<span>下载安卓 APK</span></span><span class="r">v0.1 · 42 KB</span></a>` : ''}
           <button class="rowline" data-act="compose-invite"><span class="l">${I.wa}<span>邀请客户接收通知</span></span><span class="r">WhatsApp ›</span></button>
@@ -1102,6 +1102,11 @@
       console.error(err);
       toast(err.message || '操作失败');
     }
+  });
+
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest && e.target.closest('[data-lang-switch]');
+    if (a) safeSet('idapp_lang', isHant() ? 'simp' : 'hant');
   });
 
   document.addEventListener('change', (e) => {

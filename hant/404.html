@@ -13,6 +13,18 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
 <meta name="apple-mobile-web-app-title" content="室內設計" />
 <link rel="stylesheet" href="./styles.css" />
+  <script>
+    (function () {
+      try {
+        if (location.pathname.indexOf('/hant/') !== -1) return;
+        var saved = localStorage.getItem('idapp_lang');
+        var lang = saved || navigator.language || '';
+        if (lang === 'hant' || /^zh-(HK|TW|MO|Hant)/i.test(lang)) {
+          location.replace('./hant/' + (location.hash || ''));
+        }
+      } catch (e) { /* ignore */ }
+    })();
+  </script>
   <meta name="app-mode" content="static" />
 </head>
 <body>
